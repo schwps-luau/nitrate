@@ -2029,3 +2029,86 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 .mp-block + .mp-block { margin-top: 30px; }
 .mp-block .grid { margin-top: 14px; }
 .mp-count { color: var(--text-3); font-size: 13px; }
+
+/* ------------------------------------------------ 0.5.5: accent & polish */
+
+:root {
+  --accent: #f4f5f7;
+  --accent-soft: rgba(244, 245, 247, .22);
+}
+
+.seek-played { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 72%, #000), var(--accent)); }
+.switch.on { background: var(--accent); }
+.chip.active { border-color: var(--accent-soft); }
+.subs-swatch.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+html, body { transition: background-color .28s var(--ease), color .28s var(--ease); }
+
+@keyframes routeIn {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: none; }
+}
+body.route-in #view > * { animation: routeIn .3s var(--ease) both; }
+.setting-card { transition: transform .22s var(--ease), border-color .2s var(--ease), background-color .2s var(--ease); }
+.setting-card:hover { transform: translateY(-1px); }
+.panel-section { animation: routeIn .22s var(--ease) both; }
+
+/* Speed slider with visible marks */
+.speed-slider { padding-top: 4px; }
+.speed-marks { position: relative; height: 18px; margin: 8px 2px 0; }
+.speed-marks span {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: 10px;
+  letter-spacing: .02em;
+  color: var(--text-3);
+}
+.speed-marks span::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 1px;
+  height: 5px;
+  background: var(--line-2);
+}
+
+/* Buffer health line in the player panel */
+.buf-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.buf-line b { font-weight: 600; color: var(--text-2); }
+.buf-line span { color: var(--text-3); }
+.buf-line.good b { color: #6ee7a8; }
+.buf-line.ok b { color: #e6d38a; }
+.buf-line.low b { color: #f0a24a; }
+
+/* Accent colour picker */
+.accent-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.accent-row input[type="color"] {
+  width: 46px;
+  height: 32px;
+  padding: 3px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.accent-row input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.accent-row input[type="color"]::-webkit-color-swatch { border: none; border-radius: 5px; }
+
+/* Free subtitle position + configurable plate size */
+.subs-layer {
+  align-items: flex-end;
+  padding: 0 5%;
+  padding-bottom: calc(var(--sub-pos, 8) * 0.55vh);
+}
+.subs-box {
+  padding: calc(var(--sub-pad, 12) * 0.55px) calc(var(--sub-pad, 12) * 1.2px);
+}

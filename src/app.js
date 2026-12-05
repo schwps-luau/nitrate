@@ -3042,6 +3042,14 @@
               </div>
             </div>
             <div class="setting-row" style="display:block">
+              <div class="setting-label" style="margin-bottom:8px">Свой цвет акцента</div>
+              <div class="accent-row">
+                <input id="set-accent" type="color" value="${esc(s.accent || '#f4f5f7')}" aria-label="Цвет акцента">
+                <span class="setting-value">Полоса прогресса, переключатели и активные кнопки</span>
+                <button class="btn small" data-accent-reset>Сбросить</button>
+              </div>
+            </div>
+            <div class="setting-row" style="display:block">
               <div class="setting-label" style="margin-bottom:8px">Анимированный фон</div>
               <div class="chips" id="bgeffect-chips">
                 ${BG_EFFECTS.map(([key, label]) => `<button class="chip ${(s.bgEffect || 'none') === key ? 'active' : ''}" data-bgeffect="${key}">${label}</button>`).join('')}
@@ -3148,6 +3156,21 @@
     }
     const bgRange = document.getElementById('set-bgintensity');
     if (bgRange) bgRange.oninput = () => patchSettings({ bgIntensity: Number(bgRange.value) });
+
+    const accent = document.getElementById('set-accent');
+    if (accent) {
+      let accentTimer = null;
+      accent.oninput = () => {
+        clearTimeout(accentTimer);
+        accentTimer = setTimeout(() => patchSettings({ accent: accent.value }), 90);
+      };
+    }
+    const accentReset = document.querySelector('[data-accent-reset]');
+    if (accentReset) accentReset.onclick = () => {
+      const input = document.getElementById('set-accent');
+      if (input) input.value = '#f4f5f7';
+      patchSettings({ accent: '' });
+    };
 
     const accStatus = document.getElementById('acc-status');
     const accCode = document.getElementById('acc-code');
@@ -3479,8 +3502,17 @@
     moveNavPill();
   }
 
+  let routeAnimTimer = 0;
+
   async function route() {
     const token = ++routeToken;
+    /* A short enter animation for the new screen. Kept as a timed class so
+       in-place re-renders (sliders, progress updates) do not re-animate. */
+    if (viewEl) {
+      document.body.classList.add('route-in');
+      clearTimeout(routeAnimTimer);
+      routeAnimTimer = setTimeout(() => document.body.classList.remove('route-in'), 380);
+    }
     syncBgFx();
     const { path, params } = parseHash();
     markNav(path);
@@ -3876,6 +3908,26 @@
   function applyTheme() {
     const t = settings().theme;
     document.documentElement.setAttribute('data-theme', THEMES.some(([k]) => k === t) ? t : 'graphite');
+    applyAccent();
+  }
+
+  /* A manual accent colour, used for progress, switches and active chips.
+     Kept as a CSS variable so every theme picks it up without extra rules. */
+  function applyAccent() {
+    const root = document.documentElement;
+    const hex = String(settings().accent || '');
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) {
+      root.style.removeProperty('--accent');
+      root.style.removeProperty('--accent-soft');
+      root.style.removeProperty('--hi');
+      return;
+    }
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    root.style.setProperty('--accent', hex);
+    root.style.setProperty('--accent-soft', 'rgba(' + r + ', ' + g + ', ' + b + ', .24)');
+    root.style.setProperty('--hi', hex);
   }
 
   const bgfx = document.getElementById('bgfx');
@@ -3939,29 +3991,36 @@
   }
 
   function drawTriangles(ctx, w, h, t) {
-    const step = 124;
-    const cols = Math.ceil(w / step) + 2;
-    const rows = Math.ceil(h / step) + 2;
-    const grid = [];
-    for (let r = 0; r < rows; r++) {
-      const line = [];
-      for (let c = 0; c < cols; c++) {
-        const x = c * step + (r % 2 ? step / 2 : 0);
-        const y = r * step - step / 2;
-        const wob = Math.sin(t * 0.45 + c * 0.62 + r * 0.9) * 11;
-        line.push([x + wob, y + Math.cos(t * 0.38 + c * 0.5) * 9]);
+    /* Floating geometric shapes: a loose field of triangles, diamonds,
+       hexagons and squares drifting on their own slow orbits instead of a
+       wall-to-wall wire mesh. */
+    const count = Math.round(10 + 8 * bgAmp);
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < count; i++) {
+      const seed = i * 78.233;
+      const baseX = ((Math.sin(seed * 1.7) * 0.5 + 0.5) * 1.16 - 0.08) * w;
+      const baseY = ((Math.cos(seed * 2.3) * 0.5 + 0.5) * 1.16 - 0.08) * h;
+      const driftX = Math.sin(t * (0.10 + (i % 5) * 0.035) + seed) * (46 + (i % 4) * 12);
+      const driftY = Math.cos(t * (0.08 + (i % 3) * 0.04) + seed * 1.4) * (38 + (i % 5) * 10);
+      const size = 18 + ((i * 37) % 54) + 14 * bgAmp;
+      const sides = [3, 3, 3, 4, 6][i % 5];
+      const spin = t * (0.10 + (i % 6) * 0.03) * (i % 2 ? -1 : 1) + seed;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 0.5 + seed);
+      ctx.save();
+      ctx.translate(baseX + driftX, baseY + driftY);
+      ctx.rotate(spin);
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.10 + pulse * 0.22 * bgAmp).toFixed(3) + ')';
+      if (i % 7 === 0) ctx.fillStyle = 'rgba(255,255,255,' + (0.018 + pulse * 0.035 * bgAmp).toFixed(3) + ')';
+      ctx.beginPath();
+      for (let k = 0; k <= sides; k++) {
+        const a = (k / sides) * Math.PI * 2 - Math.PI / 2;
+        const px = Math.cos(a) * size;
+        const py = Math.sin(a) * size;
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
-      grid.push(line);
-    }
-    ctx.lineWidth = 1;
-    for (let r = 0; r < rows - 1; r++) {
-      for (let c = 0; c < cols - 1; c++) {
-        const p = grid[r][c], q = grid[r][c + 1], s = grid[r + 1][c], u = grid[r + 1][c + 1];
-        const pulse = 0.5 + 0.5 * Math.sin(t * 0.55 + (r * 3 + c * 2) * 0.4);
-        ctx.strokeStyle = 'rgba(255,255,255,' + (0.09 + pulse * 0.16 * bgAmp).toFixed(3) + ')';
-        ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.lineTo(s[0], s[1]); ctx.closePath(); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(q[0], q[1]); ctx.lineTo(u[0], u[1]); ctx.lineTo(s[0], s[1]); ctx.closePath(); ctx.stroke();
-      }
+      if (i % 7 === 0) ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -4163,9 +4222,8 @@
     });
   }
 
-  function drawBgTo(ctx, w, h) {
+  function drawBgPattern(ctx, w, h) {
     if (!ctx) return;
-    ctx.clearRect(0, 0, w, h);
     if (bgMode === 'triangles') drawTriangles(ctx, w, h, bgClock);
     else if (bgMode === 'grid') drawGrid(ctx, w, h, bgClock);
     else if (bgMode === 'dots') drawDots(ctx, w, h, bgClock);
@@ -4174,6 +4232,12 @@
     else if (bgMode === 'aurora') drawAurora(ctx, w, h, bgClock);
     else if (bgMode === 'orbits') drawOrbits(ctx, w, h, bgClock);
     else if (bgMode === 'scan') drawScan(ctx, w, h, bgClock);
+  }
+
+  function drawBgTo(ctx, w, h) {
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    drawBgPattern(ctx, w, h);
   }
 
   function bgTick(ts) {
@@ -4232,6 +4296,44 @@
     }
   }
 
+  /* Player mode: the global canvas is hidden behind an opaque #player, so it is
+     not worth painting. Only the small visible surfaces (player bar, settings
+     panel) are drawn, directly at their own size and screen position. Same
+     clock and coordinates as the full-screen wallpaper, so the pattern still
+     lines up, but the GPU only touches a couple of thin strips. */
+  function paintDirect(ctx, canvas, w, h) {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(-rect.left, -rect.top);
+    drawBgPattern(ctx, window.innerWidth, window.innerHeight);
+    ctx.restore();
+  }
+
+  let surfRaf = 0;
+  let surfLast = 0;
+
+  function surfTick(ts) {
+    if (!bgOn || bgAnimating()) { surfRaf = 0; return; }
+    if (surfLast && ts - surfLast < 32) {
+      surfRaf = requestAnimationFrame(surfTick);
+      return;
+    }
+    if (!surfLast) surfLast = ts;
+    bgClock += Math.min(60, ts - surfLast) / 1000;
+    surfLast = ts;
+    extraFxSurfaces.forEach((s) => {
+      if (!s.w || !s.h || !s.host.isConnected || !s.host.classList.contains('fx-on')) return;
+      paintDirect(s.ctx, s.canvas, s.w, s.h);
+    });
+    if (panelCtx && panelBg && panelBg.clientWidth && panelBg.parentElement &&
+        panelBg.parentElement.classList.contains('bgfx-on')) {
+      paintDirect(panelCtx, panelBg, panelBg.clientWidth, panelBg.clientHeight);
+    }
+    surfRaf = requestAnimationFrame(surfTick);
+  }
+
   function syncBgFx() {
     if (!bgfx || !bgctx) return;
     const s = settings();
@@ -4239,24 +4341,19 @@
     bgAmp = Math.max(0, Math.min(100, Number(s.bgIntensity ?? 45))) / 100;
     bgOn = bgMode !== 'none' && bgAmp > 0.02 && bgAllowed();
     collectFxSurfaces();
-    bgfx.classList.toggle('on', bgOn);
+    bgfx.classList.toggle('on', bgOn && bgAnimating());
     if (panelBg && panelBg.parentElement) panelBg.parentElement.classList.toggle('bgfx-on', bgOn);
     applyExtraFxVisibility();
-    if (bgOn && !bgRaf) {
-      if (bgAnimating()) {
-        bgLast = 0;
-        bgRaf = requestAnimationFrame(bgTick);
-      } else {
-        /* Player opened: paint one static frame so the chrome keeps its look,
-           then leave the GPU alone for the video. */
-        bgLast = 0;
-        drawBgTo(bgctx, window.innerWidth, window.innerHeight);
-        sizeExtraSurfaces();
-        applyExtraFxVisibility();
-        repaintSurfaces();
-      }
+    if (bgOn && bgAnimating()) {
+      if (!bgRaf) { bgLast = 0; bgRaf = requestAnimationFrame(bgTick); }
+      if (surfRaf) { cancelAnimationFrame(surfRaf); surfRaf = 0; }
+    } else if (bgOn) {
+      if (bgRaf) { cancelAnimationFrame(bgRaf); bgRaf = 0; }
+      if (!surfRaf) { surfLast = 0; surfRaf = requestAnimationFrame(surfTick); }
     }
     if (!bgOn) {
+      if (bgRaf) { cancelAnimationFrame(bgRaf); bgRaf = 0; }
+      if (surfRaf) { cancelAnimationFrame(surfRaf); surfRaf = 0; }
       bgctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
       if (panelCtx && panelBg && panelBg.clientWidth) panelCtx.clearRect(0, 0, panelBg.clientWidth, panelBg.clientHeight);
     }
@@ -4264,7 +4361,7 @@
 
   if (bgctx) {
     sizeBg();
-    window.addEventListener('resize', sizeBg);
+    window.addEventListener('resize', () => { sizeBg(); sizeExtraSurfaces(); });
   }
   /* The panel has no box while hidden, so player.js asks us to re-size when
      it opens and again whenever settings change. */

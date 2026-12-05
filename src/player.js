@@ -604,7 +604,13 @@
         fragLoadingMaxRetry: 8,
         fragLoadingRetryDelay: 500,
         highBufferWatchdogPeriod: 2,
-        nudgeMaxRetry: 8
+        nudgeMaxRetry: 8,
+        /* Adaptive bitrate: prefer stability over chasing every bandwidth blip,
+           and let the forward buffer absorb a slow segment without stalling. */
+        abrBandWidthFactor: 0.92,
+        abrBandWidthUpFactor: 0.7,
+        maxStarvationDelay: 4,
+        maxLoadingDelay: 4
       });
       hls.subtitleDisplay = false;
       let resolved = false;
@@ -836,9 +842,9 @@
   ];
 
   const COLOR_KEYS = [
-    ['brightness', 'Яркость', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
-    ['contrast', 'Контраст', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
-    ['saturation', 'Насыщенность', 0, 2, .01, (v) => Math.round(v * 100) + '%'],
+    ['brightness', 'Яркость', .6, 1.5, .005, (v) => (Math.round(v * 1000) / 10) + '%'],
+    ['contrast', 'Контраст', .6, 1.5, .005, (v) => (Math.round(v * 1000) / 10) + '%'],
+    ['saturation', 'Насыщенность', 0, 2, .005, (v) => (Math.round(v * 1000) / 10) + '%'],
     ['hue', 'Оттенок', -180, 180, 1, (v) => Math.round(v) + '°']
   ];
 
@@ -865,6 +871,8 @@
   let colorSaveTimer = null;
   let eqSaveTimer = null;
   let subSaveTimer = null;
+  let speedSaveTimer = null;
+  let bufferTimer = 0;
 
   /* Subtitle styling. The native cue renderer ignores almost everything, so the
      cues are read from a hidden track and painted into .subs-box ourselves. */
@@ -895,8 +903,11 @@
     subtitleColor: '#ffffff',
     subtitleBg: 55,
     subtitleBgColor: '#080a0c',
+    subtitlePad: 12,
+    subtitleSat: 100,
     subtitleOutline: 55,
     subtitlePos: 'bottom',
+    subtitlePosPct: 8,
     subtitleLine: 1.35,
     subtitleWidth: 76,
     subtitleDelay: 0
@@ -923,15 +934,11 @@
 
   function applyColorGrade() {
     const cg = colorGrade();
-    /* A filter on a full-screen video forces it off the fast composition path.
-       Grades that only nudge the image by a few percent are visually identical
-       to "off", so leave the element filter-free instead of paying for it every
-       frame. Real presets (cinema, noir, warm…) still apply. */
-    const nearNeutral = Math.abs(cg.brightness - 1) < .08 &&
-      Math.abs(cg.contrast - 1) < .08 &&
-      Math.abs(cg.saturation - 1) < .08 &&
-      Math.abs(cg.hue) < 3;
-    video.style.filter = nearNeutral ? '' : 'brightness(' + cg.brightness + ') contrast(' + cg.contrast + ') saturate(' + cg.saturation + ') hue-rotate(' + cg.hue + 'deg)';
+    /* Exactly neutral means "no filter" (an element filter forces an extra
+       compositing pass). Anything else must apply continuously: snapping to
+       neutral near the middle made 93% and 92% look like different presets. */
+    const neutral = cg.brightness === 1 && cg.contrast === 1 && cg.saturation === 1 && cg.hue === 0;
+    video.style.filter = neutral ? '' : 'brightness(' + cg.brightness + ') contrast(' + cg.contrast + ') saturate(' + cg.saturation + ') hue-rotate(' + cg.hue + 'deg)';
   }
 
   function persistColorSoon(cg) {
@@ -1015,33 +1022,79 @@
       parseInt(m[1].slice(4, 6), 16) + ', ' + a + ')';
   }
 
+  function hexToHsl(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    if (!m) return null;
+    const r = parseInt(m[1], 16) / 255;
+    const g = parseInt(m[2], 16) / 255;
+    const b = parseInt(m[3], 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    let h = 0;
+    let sat = 0;
+    if (max !== min) {
+      const d = max - min;
+      sat = l > .5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h /= 6;
+    }
+    return [h * 360, sat * 100, l * 100];
+  }
+
+  /* Saturation applies to the chosen text colour, not to the whole layer, so
+     the background plate and the outline keep their own values. */
+  function tintColor(hex, satPct) {
+    if (!satPct || satPct === 100) return hex;
+    const hsl = hexToHsl(hex);
+    if (!hsl) return hex;
+    const s = Math.max(0, Math.min(100, hsl[1] * satPct / 100));
+    return 'hsl(' + hsl[0].toFixed(0) + ', ' + s.toFixed(0) + '%, ' + hsl[2].toFixed(0) + '%)';
+  }
+
+  function colorWithAlpha(hex, satPct, alpha) {
+    if (!satPct || satPct === 100) return hexToRgba(hex, alpha);
+    const hsl = hexToHsl(hex);
+    if (!hsl) return hexToRgba(hex, alpha);
+    const s = Math.max(0, Math.min(100, hsl[1] * satPct / 100));
+    return 'hsla(' + hsl[0].toFixed(0) + ', ' + s.toFixed(0) + '%, ' + hsl[2].toFixed(0) + '%, ' + alpha + ')';
+  }
+
   function subtitleStyle() {
     const size = Math.max(12, Math.min(48, numOr(settings.subtitleSize, SUB_DEFAULTS.subtitleSize)));
     const font = SUB_FONTS[settings.subtitleFont] ? settings.subtitleFont : SUB_DEFAULTS.subtitleFont;
-    const weight = [400, 600, 700].includes(Number(settings.subtitleWeight)) ? Number(settings.subtitleWeight) : SUB_DEFAULTS.subtitleWeight;
+    const weight = Math.max(400, Math.min(700, Math.round(numOr(settings.subtitleWeight, SUB_DEFAULTS.subtitleWeight) / 100) * 100));
     const rawColor = String(settings.subtitleColor || '');
     const rawBgColor = String(settings.subtitleBgColor || '');
     const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor.toLowerCase() : SUB_DEFAULTS.subtitleColor;
     const bgColor = /^#[0-9a-f]{6}$/i.test(rawBgColor) ? rawBgColor.toLowerCase() : SUB_DEFAULTS.subtitleBgColor;
     const bg = Math.max(0, Math.min(100, numOr(settings.subtitleBg, SUB_DEFAULTS.subtitleBg)));
+    const pad = Math.max(0, Math.min(30, numOr(settings.subtitlePad, SUB_DEFAULTS.subtitlePad)));
+    const sat = Math.max(0, Math.min(200, numOr(settings.subtitleSat, SUB_DEFAULTS.subtitleSat)));
     const outline = Math.max(0, Math.min(100, numOr(settings.subtitleOutline, SUB_DEFAULTS.subtitleOutline)));
     const pos = ['bottom', 'center', 'top'].includes(settings.subtitlePos) ? settings.subtitlePos : SUB_DEFAULTS.subtitlePos;
+    const legacyPos = pos === 'top' ? 90 : pos === 'center' ? 50 : 8;
+    const posPct = Math.max(0, Math.min(100, numOr(settings.subtitlePosPct, legacyPos)));
     const line = Math.max(1, Math.min(2, numOr(settings.subtitleLine, SUB_DEFAULTS.subtitleLine)));
-    const width = Math.max(40, Math.min(96, numOr(settings.subtitleWidth, SUB_DEFAULTS.subtitleWidth)));
+    const width = Math.max(35, Math.min(100, numOr(settings.subtitleWidth, SUB_DEFAULTS.subtitleWidth)));
     const delay = Math.max(-10, Math.min(10, numOr(settings.subtitleDelay, SUB_DEFAULTS.subtitleDelay)));
-    return { size, font, weight, color, bg, bgColor, outline, pos, line, width, delay };
+    return { size, font, weight, color, bg, bgColor, pad, sat, outline, pos, posPct, line, width, delay };
   }
 
   function paintSubtitleBox(el, s, scale) {
     const bg = s.bg / 100;
     const outline = s.outline / 100;
+    const color = tintColor(s.color, s.sat);
     el.style.fontFamily = SUB_FONTS[s.font];
     el.style.fontSize = Math.round(s.size * (scale || 1)) + 'px';
     el.style.fontWeight = String(s.weight);
-    el.style.color = s.color;
+    el.style.color = color;
     el.style.lineHeight = String(s.line);
     el.style.background = bg > 0 ? 'rgba(' + hexToRgb(s.bgColor) + ', ' + bg.toFixed(2) + ')' : 'transparent';
     el.style.maxWidth = s.width + '%';
+    el.style.setProperty('--sub-pad', String(s.pad));
     el.style.textShadow = outline > 0
       ? '0 1px 2px rgba(0,0,0,' + (0.5 + outline * 0.4).toFixed(2) + '), ' +
         '0 0 ' + Math.round(2 + outline * 9) + 'px rgba(0,0,0,' + (0.3 + outline * 0.55).toFixed(2) + '), ' +
@@ -1051,16 +1104,16 @@
        translucent tint of the SAME colour for the unsung half. Both are real
        text colours (never background-clip:text), so the chosen hue is exact
        and the inherited text-shadow outline still works. */
-    el.style.setProperty('--sub-hi', s.color);
-    el.style.setProperty('--sub-lo', hexToRgba(s.color, 0.62));
+    el.style.setProperty('--sub-hi', color);
+    el.style.setProperty('--sub-lo', colorWithAlpha(s.color, s.sat, 0.62));
   }
 
   function applySubtitleStyle() {
     if (!subsLayer || !subsBox) return;
     const s = subtitleStyle();
-    subsLayer.classList.toggle('pos-bottom', s.pos === 'bottom');
-    subsLayer.classList.toggle('pos-center', s.pos === 'center');
-    subsLayer.classList.toggle('pos-top', s.pos === 'top');
+    subsLayer.classList.remove('pos-top', 'pos-center');
+    subsLayer.classList.add('pos-free');
+    subsLayer.style.setProperty('--sub-pos', String(s.posPct));
     subDelay = s.delay;
     paintSubtitleBox(subsBox, s, 1);
     document.querySelectorAll('.subs-preview-text').forEach((el) => paintSubtitleBox(el, s, 0.78));
@@ -1271,6 +1324,8 @@
 
   function closePanel() {
     if (!panelOpen) return;
+    clearInterval(bufferTimer);
+    bufferTimer = 0;
     panelOpen = false;
     panelSource = '';
     panel.hidden = true;
@@ -1319,9 +1374,8 @@
         return '<button class="chip' + (active ? ' active' : '') + '" data-q="' + i + '">' + label + '</button>';
       }).join('');
 
-    const speeds = [.5, .75, 1, 1.25, 1.5, 2].map((s) =>
-      '<button class="chip' + (Math.abs(video.playbackRate - s) < .01 ? ' active' : '') + '" data-speed="' + s + '">' + s + 'x</button>'
-    ).join('');
+    const speed = Number(video.playbackRate) || 1;
+    const speedPct = ((speed - 0.25) / 2.75) * 100;
 
     const fit = String(settings.videoFit || 'contain');
     const FIT_MODES = [
@@ -1351,10 +1405,16 @@
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Качество</span><em>' + (autoActive ? 'авто' : 'выбрано') + '</em></div>' +
         '<div class="chips">' + qualityChips + '</div>' +
+        '<div class="buf-line" id="buf-line">Буфер: <b>—</b></div>' +
       '</div>' +
       '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Скорость</span><em>' + video.playbackRate + 'x</em></div>' +
-        '<div class="chips">' + speeds + '</div>' +
+        '<div class="panel-section-head"><span>Скорость</span><em id="speed-val">' + speed.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + 'x</em></div>' +
+        '<div class="panel-slider speed-slider">' +
+          '<input id="speed-range" type="range" min="0.25" max="3" step="0.05" value="' + speed + '" aria-label="Скорость воспроизведения" />' +
+          '<div class="speed-marks">' +
+            [0.5, 1, 2].map((v) => '<span style="left:' + (((v - 0.25) / 2.75) * 100) + '%">' + v + 'x</span>').join('') +
+          '</div>' +
+        '</div>' +
       '</div>' +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Масштаб</span><em>' + fitLabel + '</em></div>' +
@@ -1381,15 +1441,44 @@
       };
     });
 
-    panelBody.querySelectorAll('[data-speed]').forEach((btn) => {
-      btn.onclick = () => {
-        const speed = Number(btn.dataset.speed);
-        video.playbackRate = speed;
-        settings.speed = speed;
-        if (window.LiftStore) window.LiftStore.patchSettings({ speed });
-        renderPanel();
+    const speedRange = panelBody.querySelector('#speed-range');
+    if (speedRange) {
+      const out = panelBody.querySelector('#speed-val');
+      speedRange.oninput = () => {
+        const value = Number(speedRange.value);
+        video.playbackRate = value;
+        settings.speed = value;
+        if (out) out.textContent = value.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + 'x';
+        clearTimeout(speedSaveTimer);
+        speedSaveTimer = setTimeout(() => {
+          if (window.LiftStore) window.LiftStore.patchSettings({ speed: value });
+        }, 160);
       };
-    });
+    }
+
+    /* Live buffer health: how many seconds are downloaded ahead of the
+       playhead and which rendition is playing right now. */
+    clearInterval(bufferTimer);
+    const bufLine = panelBody.querySelector('#buf-line');
+    const paintBuffer = () => {
+      if (!bufLine || bufLine.isConnected === false) { clearInterval(bufferTimer); bufferTimer = 0; return; }
+      const t = Number(video.currentTime) || 0;
+      let ahead = 0;
+      try {
+        for (let i = 0; i < video.buffered.length; i++) {
+          const s = video.buffered.start(i);
+          const e = video.buffered.end(i);
+          if (s <= t + 0.3 && e >= t) ahead = Math.max(ahead, e - t);
+        }
+      } catch {}
+      const level = hls && hls.levels && hls.currentLevel >= 0 ? hls.levels[hls.currentLevel] : null;
+      const q = level && level.height ? level.height + 'p' : '—';
+      const cls = ahead > 20 ? 'good' : ahead > 6 ? 'ok' : 'low';
+      bufLine.className = 'buf-line ' + cls;
+      bufLine.innerHTML = 'Буфер: <b>' + (ahead > 0 ? ahead.toFixed(0) + ' с' : 'загрузка') + '</b><span>' + q + (hls && hls.autoLevelEnabled ? ' · авто' : '') + '</span>';
+    };
+    paintBuffer();
+    bufferTimer = setInterval(paintBuffer, 1000);
 
     panelBody.querySelectorAll('[data-fit]').forEach((btn) => {
       btn.onclick = () => {
@@ -1562,12 +1651,23 @@
     const chips = (attr, list) => '<div class="chips">' + list.map(([value, label, active]) =>
       '<button class="chip' + (active ? ' active' : '') + '" data-' + attr + '="' + value + '">' + label + '</button>'
     ).join('') + '</div>';
-    const slider = (label, key, value, max) =>
+    const slider = (label, key, value, min, max, step, fmt) =>
       '<div class="panel-slider">' +
         '<label for="sub-' + key + '">' + label + '</label>' +
-        '<output id="sub-' + key + '-val">' + value + '%</output>' +
-        '<input id="sub-' + key + '" type="range" min="0" max="' + (max || 100) + '" step="5" value="' + value + '" data-subrange="' + key + '">' +
+        '<output id="sub-' + key + '-val">' + fmt(value) + '</output>' +
+        '<input id="sub-' + key + '" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + value + '" data-subrange="' + key + '">' +
       '</div>';
+    const SUB_FMT = {
+      subtitleBg: (v) => v + '%',
+      subtitlePad: (v) => v + ' px',
+      subtitleSize: (v) => v + ' px',
+      subtitleSat: (v) => v + '%',
+      subtitleOutline: (v) => v + '%',
+      subtitleWidth: (v) => v + '%',
+      subtitlePosPct: (v) => v + '%',
+      subtitleLine: (v) => Number(v).toFixed(2) + '×',
+      subtitleDelay: (v) => (v > 0 ? '+' : '') + Number(v).toFixed(1) + ' с'
+    };
     const audioName = currentAudioLabel();
     const dubMatched = !!dub && subtitles.some((sub) => String(sub.name || '').toLowerCase().includes(dub));
     const dubHint = !audioName ? '' : (dubMatched
@@ -1588,45 +1688,29 @@
           ? '<div class="panel-hint" style="margin-top:10px">' + dubHint + '</div>'
           : '') +
       '</div>' +
-      section('Синхронизация', (s.delay > 0 ? '+' : '') + s.delay + ' с', chips('subdelay', [
-        [-2, '−2 с', s.delay === -2], [-1, '−1 с', s.delay === -1], [0, 'Синхронно', s.delay === 0],
-        [1, '+1 с', s.delay === 1], [2, '+2 с', s.delay === 2]
-      ])) +
+      section('Синхронизация', '', slider('Сдвиг', 'subtitleDelay', s.delay, -5, 5, 0.1, SUB_FMT.subtitleDelay)) +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Оформление</span><em>предпросмотр</em></div>' +
         '<div class="subs-preview"><div class="subs-preview-text">Так будут выглядеть субтитры</div></div>' +
       '</div>' +
-      section('Фон', s.bg + '%',
-        chips('subbg', [
-          [0, 'Без фона', s.bg === 0], [30, 'Мягкий', s.bg === 30],
-          [55, 'Средний', s.bg === 55], [80, 'Плотный', s.bg === 80]
-        ]) +
-        '<div class="panel-hint" style="margin:10px 0 6px">Цвет плашки</div>' +
+      section('Фон', '', 
+        '<div class="panel-hint" style="margin:0 0 6px">Цвет плашки</div>' +
         swatches('subbgcolor', SUB_BG_COLORS, s.bgColor) +
-        slider('Прозрачность', 'subtitleBg', s.bg)) +
-      section('Цвет текста', '', swatches('subcolor', SUB_COLORS, s.color)) +
-      section('Размер', s.size + ' px', chips('subsize', [
-        [18, 'Мелкий', s.size === 18], [22, 'Обычный', s.size === 22],
-        [26, 'Крупный', s.size === 26], [30, 'Очень крупный', s.size === 30],
-        [34, 'Огромный', s.size === 34]
-      ])) +
+        slider('Прозрачность', 'subtitleBg', s.bg, 0, 100, 1, SUB_FMT.subtitleBg) +
+        slider('Размер плашки', 'subtitlePad', s.pad, 0, 30, 1, SUB_FMT.subtitlePad)) +
+      section('Цвет текста', '', swatches('subcolor', SUB_COLORS, s.color) +
+        '<div class="subs-swatches" style="margin-top:10px"><input id="sub-color-input" type="color" value="' + s.color + '" aria-label="Свой цвет текста"></div>' +
+        slider('Насыщенность', 'subtitleSat', s.sat, 0, 200, 5, SUB_FMT.subtitleSat)) +
+      section('Размер', '', slider('Кегль', 'subtitleSize', s.size, 12, 48, 1, SUB_FMT.subtitleSize)) +
       section('Шрифт', '', chips('subfont', [
         ['sans', 'Системный', s.font === 'sans'], ['serif', 'С засечками', s.font === 'serif'],
         ['mono', 'Моно', s.font === 'mono'], ['condensed', 'Узкий', s.font === 'condensed']
       ])) +
-      section('Насыщенность', '', chips('subweight', [
-        [400, 'Обычная', s.weight === 400], [600, 'Полужирный', s.weight === 600], [700, 'Жирный', s.weight === 700]
-      ])) +
-      section('Обводка', s.outline + '%', slider('Чёткость', 'subtitleOutline', s.outline)) +
-      section('Положение', '', chips('subpos', [
-        ['bottom', 'Снизу', s.pos === 'bottom'], ['center', 'По центру', s.pos === 'center'], ['top', 'Сверху', s.pos === 'top']
-      ])) +
-      section('Ширина', s.width + '%', chips('subwidth', [
-        [60, 'Узко', s.width === 60], [76, 'Средне', s.width === 76], [92, 'Широко', s.width === 92]
-      ])) +
-      section('Интервал', '', chips('subline', [
-        [1.1, 'Плотно', s.line === 1.1], [1.35, 'Обычно', s.line === 1.35], [1.6, 'Свободно', s.line === 1.6]
-      ])) +
+      section('Жирность', '', slider('Вес', 'subtitleWeight', s.weight, 400, 700, 100, (v) => String(v))) +
+      section('Обводка', '', slider('Чёткость', 'subtitleOutline', s.outline, 0, 100, 1, SUB_FMT.subtitleOutline)) +
+      section('Положение', '', slider('Высота', 'subtitlePosPct', s.posPct, 0, 100, 1, SUB_FMT.subtitlePosPct)) +
+      section('Ширина', '', slider('Ширина блока', 'subtitleWidth', s.width, 35, 100, 1, SUB_FMT.subtitleWidth)) +
+      section('Интервал', '', slider('Межстрочный', 'subtitleLine', s.line, 1, 2, 0.05, SUB_FMT.subtitleLine)) +
       '<div class="panel-section"><button class="panel-link" data-subreset>Сбросить оформление</button></div>';
 
     const refresh = () => {
@@ -1644,36 +1728,17 @@
       };
     });
 
-    panelBody.querySelectorAll('[data-subsize]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitleSize: Number(btn.dataset.subsize) }); refresh(); };
-    });
     panelBody.querySelectorAll('[data-subfont]').forEach((btn) => {
       btn.onclick = () => { setSubSetting({ subtitleFont: btn.dataset.subfont }); refresh(); };
-    });
-    panelBody.querySelectorAll('[data-subweight]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitleWeight: Number(btn.dataset.subweight) }); refresh(); };
     });
     panelBody.querySelectorAll('[data-subcolor]').forEach((btn) => {
       btn.onclick = () => { setSubSetting({ subtitleColor: btn.dataset.subcolor }); refresh(); };
     });
-    panelBody.querySelectorAll('[data-subbg]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitleBg: Number(btn.dataset.subbg) }); refresh(); };
-    });
     panelBody.querySelectorAll('[data-subbgcolor]').forEach((btn) => {
       btn.onclick = () => { setSubSetting({ subtitleBgColor: btn.dataset.subbgcolor }); refresh(); };
     });
-    panelBody.querySelectorAll('[data-subdelay]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitleDelay: Number(btn.dataset.subdelay) }); renderCues(); refresh(); };
-    });
-    panelBody.querySelectorAll('[data-subpos]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitlePos: btn.dataset.subpos }); refresh(); };
-    });
-    panelBody.querySelectorAll('[data-subwidth]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitleWidth: Number(btn.dataset.subwidth) }); refresh(); };
-    });
-    panelBody.querySelectorAll('[data-subline]').forEach((btn) => {
-      btn.onclick = () => { setSubSetting({ subtitleLine: Number(btn.dataset.subline) }); refresh(); };
-    });
+    const customColor = panelBody.querySelector('#sub-color-input');
+    if (customColor) customColor.oninput = () => setSubSetting({ subtitleColor: customColor.value });
     panelBody.querySelectorAll('[data-subrange]').forEach((input) => {
       input.oninput = () => {
         const key = input.dataset.subrange;
@@ -1681,7 +1746,8 @@
         settings[key] = value;
         applySubtitleStyle();
         const out = panelBody.querySelector('#sub-' + key + '-val');
-        if (out) out.textContent = value + '%';
+        const fmt = SUB_FMT[key];
+        if (out && fmt) out.textContent = fmt(value);
         persistSubSoon({ [key]: value });
       };
     });
