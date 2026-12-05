@@ -499,6 +499,34 @@ app.whenReady().then(async () => {
     }
   });
 
+  /* Cast portraits come from public APIs that do not all send CORS headers
+     (TVmaze answers the renderer with a network error). Those lookups go
+     through the main process, limited to the hosts the app actually uses. */
+  const EXTERNAL_JSON_HOSTS = new Set(['api.tvmaze.com', 'en.wikipedia.org', 'ru.wikipedia.org']);
+  ipcMain.handle('json:get', async (_event, payload) => {
+    const { url = '', timeoutMs = 8000 } = payload || {};
+    let host = '';
+    try {
+      const parsed = new URL(String(url));
+      if (!/^https?:$/.test(parsed.protocol)) throw new Error('protocol');
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return { ok: false, status: 0, data: null, error: 'bad url' };
+    }
+    if (!EXTERNAL_JSON_HOSTS.has(host)) {
+      return { ok: false, status: 0, data: null, error: 'host not allowed' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1500, Math.min(15000, Number(timeoutMs) || 8000)));
+    try {
+      return await fetchJson(String(url), { signal: controller.signal });
+    } catch (error) {
+      return { ok: false, status: 0, data: null, error: String((error && error.message) || error) };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   ipcMain.handle('stream:probe', async (_event, urls) => {
     const list = Array.isArray(urls)
       ? urls.filter((u) => typeof u === 'string' && /^https?:/i.test(u)).slice(0, 6)

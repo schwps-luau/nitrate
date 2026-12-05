@@ -1031,6 +1031,9 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
   height: 80px;
   border-radius: 50%;
   object-fit: cover;
+  /* Portraits are 2:3; aligning the crop to the top keeps the face centred
+     in the circle instead of showing the chest. */
+  object-position: 50% 5%;
   background: var(--surface-2);
   margin: 0 auto 8px;
   display: block;
@@ -1786,6 +1789,7 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: 50% 5%;
   border-radius: inherit;
 }
 .panel-cast-initials {
@@ -2177,47 +2181,45 @@ body.route-in #view { animation: routeIn .28s var(--ease) both; }
 
 /* ------------------------------------------- 0.5.7: menu alpha & picker */
 
-/* Shared alpha for the player menu shell and every control inside it. The
-   values are neutral greys, not the blue-tinted theme surface, so a
-   transparent panel does not leave solid blue chips on top of the video. */
+/* The transparency slider lowers the alpha of the existing surfaces and
+   nothing else: colour-mix keeps the theme hue exactly, and at 0% it returns
+   the very same opaque colour the element had before. Tabs, icon buttons and
+   links have no fill of their own, so their design is untouched. */
 #player { --ui-a: 1; }
 .player-panel {
   background: linear-gradient(180deg,
-    rgba(11, 11, 13, calc(.78 * var(--ui-a))),
-    rgba(7, 7, 9, calc(.86 * var(--ui-a))));
-  text-shadow: 0 1px 2px rgba(0, 0, 0, .55);
+    rgba(13, 14, 17, calc(.84 * var(--ui-a))),
+    rgba(8, 9, 11, calc(.9 * var(--ui-a))));
 }
-.player-panel .panel-tab,
-.player-panel .player-btn,
 .player-panel .panel-row,
 .player-panel .panel-toggle,
 .player-panel .chip,
-.player-panel .subs-swatch,
-.player-panel .subs-custom,
-.player-panel .panel-link,
+.player-panel .subs-swatch {
+  background-color: color-mix(in srgb, var(--surface) calc(100% * var(--ui-a)), transparent);
+}
 .player-panel .dd-btn,
 .player-panel .btn {
-  background-color: rgba(30, 30, 33, calc(.62 * var(--ui-a)));
-  border-color: rgba(255, 255, 255, calc(.09 * var(--ui-a)));
+  background-color: color-mix(in srgb, var(--surface-2) calc(100% * var(--ui-a)), transparent);
 }
-.player-panel .panel-tab:hover,
-.player-panel .player-btn:hover,
 .player-panel .panel-row:hover,
 .player-panel .panel-toggle:hover,
 .player-panel .chip:hover,
-.player-panel .subs-swatch:hover,
-.player-panel .subs-custom:hover,
-.player-panel .panel-link:hover,
+.player-panel .subs-swatch:hover {
+  background-color: color-mix(in srgb, var(--surface-2) calc(100% * var(--ui-a)), transparent);
+}
 .player-panel .dd-btn:hover,
 .player-panel .btn:hover {
-  background-color: rgba(48, 48, 52, calc(.72 * var(--ui-a)));
+  background-color: color-mix(in srgb, var(--surface-3) calc(100% * var(--ui-a)), transparent);
 }
-.player-panel .panel-row.active,
-.player-panel .panel-row.watched,
+.player-panel .panel-row.active {
+  background-color: color-mix(in srgb, var(--surface-2) calc(100% * var(--ui-a)), transparent);
+}
+.player-panel .panel-row.watched {
+  background-color: color-mix(in srgb, var(--surface) calc(100% * var(--ui-a)), transparent);
+}
 .player-panel .chip.active,
-.player-panel .subs-swatch.active,
-.player-panel .panel-tab.active {
-  background-color: rgba(64, 64, 69, calc(.78 * var(--ui-a)));
+.player-panel .subs-swatch.active {
+  background-color: color-mix(in srgb, var(--surface-3) calc(100% * var(--ui-a)), transparent);
 }
 
 /* Own-colour trigger in the subtitle tab. */

@@ -270,6 +270,7 @@
     acc.favorites = state.favorites;
     acc.progress = state.progress;
     acc.history = state.history;
+    acc.watched = state.watched || {};
     acc.historyHidden = state.historyHidden || {};
     acc.historyClearedAt = state.historyClearedAt || 0;
     acc.updatedAt = Date.now();
@@ -435,14 +436,15 @@
   }
 
   function emptyLibrary() {
-    return { favorites: {}, progress: {}, history: [] };
+    return { favorites: {}, progress: {}, history: [], watched: {} };
   }
 
   function librarySnapshot() {
     return {
       favorites: state.favorites || {},
       progress: state.progress || {},
-      history: state.history || []
+      history: state.history || [],
+      watched: state.watched || {}
     };
   }
 
@@ -478,6 +480,7 @@
     state.favorites = acc.favorites || {};
     state.progress = acc.progress || {};
     state.history = acc.history || [];
+    state.watched = acc.watched || {};
     state.historyHidden = acc.historyHidden || {};
     state.historyClearedAt = acc.historyClearedAt || 0;
     saveState();
@@ -493,6 +496,7 @@
     state.favorites = guest.favorites || {};
     state.progress = guest.progress || {};
     state.history = guest.history || [];
+    state.watched = guest.watched || {};
     state.historyHidden = {};
     state.historyClearedAt = 0;
     saveState();
@@ -542,6 +546,7 @@
       favorites: acc.favorites || {},
       progress: acc.progress || {},
       history: acc.history || [],
+      watched: acc.watched || {},
       updatedAt: Date.now()
     };
     const raw = new TextEncoder().encode(JSON.stringify(payload));
@@ -568,7 +573,8 @@
       if (!old || (item.at || 0) >= (old.at || 0)) seen.set(key, item);
     });
     const history = Array.from(seen.values()).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 120);
-    return { favorites, progress, history };
+    const watched = { ...((base && base.watched) || {}), ...(incoming.watched || {}) };
+    return { favorites, progress, history, watched };
   }
 
   async function applySyncCode(rawCode) {
@@ -603,6 +609,7 @@
     state.favorites = acc.favorites;
     state.progress = acc.progress;
     state.history = acc.history;
+    state.watched = acc.watched || {};
     state.historyHidden = acc.historyHidden || {};
     state.historyClearedAt = acc.historyClearedAt || 0;
     saveState();
@@ -724,6 +731,7 @@
     state.favorites = acc.favorites || {};
     state.progress = acc.progress || {};
     state.history = acc.history || [];
+    state.watched = acc.watched || {};
     state.historyHidden = acc.historyHidden || {};
     state.historyClearedAt = acc.historyClearedAt || 0;
     saveState();
@@ -2375,6 +2383,17 @@
     }
   }
 
+  /* TVmaze sends no CORS headers, so `fetch` in the renderer cannot read it.
+     The main-process bridge can, and is limited to the portrait APIs. */
+  async function fetchJsonExternal(url, ms) {
+    if (window.lift && typeof window.lift.json === 'function') {
+      const res = await window.lift.json(url, ms);
+      if (res && res.ok) return res.data;
+      throw new Error(String((res && res.error) || 'HTTP'));
+    }
+    return fetchJsonTimeout(url, {}, ms);
+  }
+
   function normName(value) {
     return String(value || '')
       .toLowerCase()
@@ -2742,8 +2761,12 @@
   async function portraitFallback(ru, en) {
     const q = String(en || ru || '').trim();
     if (!q) return '';
-    const tv = await fetchJsonTimeout('https://api.tvmaze.com/search/people?q=' + encodeURIComponent(q), {}, 6000).catch(() => null);
-    const hit = Array.isArray(tv) ? tv.find((x) => x && x.person && x.person.image) : null;
+    const tv = await fetchJsonExternal('https://api.tvmaze.com/search/people?q=' + encodeURIComponent(q), 2500).catch(() => null);
+    /* Same-name strangers are common; only an exact match may supply a face. */
+    const want = normName(q);
+    const hit = Array.isArray(tv)
+      ? tv.find((x) => x && x.person && x.person.image && normName(x.person.name) === want)
+      : null;
     if (hit) return hit.person.image.original || hit.person.image.medium || '';
     for (const title of [ru, en].filter(Boolean)) {
       const lang = /[а-яё]/i.test(title) ? 'ru' : 'en';
@@ -2798,13 +2821,19 @@
 
     const nameFor = await imdbNames(credits.map((c) => c.imdb));
     const byRu = new Map();
+    const byEn = new Map();
     const byChar = new Map();
     for (const actor of actors) {
       const ru = normName(actor.name);
-      if (ru && !byRu.has(ru)) byRu.set(ru, actor);
-      /* The catalogue is Kinopoisk-derived: its portraits are the ones that
-         actually load in-app. Episode credits only carry English names, so
-         the character is the reliable bridge when the Russian label differs. */
+      if (ru) {
+        if (!byRu.has(ru)) byRu.set(ru, actor);
+        /* The catalogue keeps guests under their original name too
+           (`name_language: "en"`); matching that is what keeps their
+           Kinopoisk portrait instead of an IMDb still. */
+        if (!byEn.has(ru)) byEn.set(ru, actor);
+      }
+      /* Episode credits only carry English names, so the character is the
+         reliable bridge when the Russian label differs. */
       const chars = Array.isArray(actor.characters) ? actor.characters : [actor.character];
       for (const value of chars) {
         const key = normName(value);
@@ -2820,25 +2849,31 @@
           !inPlot([credit.character, ...(credit.characters || []), renamed])) continue;
       const info = nameFor(credit.imdb) || {};
       const ru = String(info.ru || '').trim();
-      const hit = (ru && byRu.get(normName(ru))) ||
+      const en = String(credit.en || '').trim();
+      const hit = (en && byEn.get(normName(en))) ||
+        (ru && byRu.get(normName(ru))) ||
         [renamed, credit.character, ...(credit.characters || [])]
           .map((value) => byChar.get(normName(value)))
           .find(Boolean) || null;
-      const name = (hit && hit.name) || ru || String(credit.en || '').trim();
+      const name = (hit && hit.name) || ru || en;
       if (!name) continue;
       items.push({
         id: hit ? String(hit.id) : '',
         name,
         role: renamed || credit.character || '',
         alias: credit.characters.slice(1).join(' / '),
-        photo: (hit && (hit.avatar_url || hit.photo_url)) ||
-          String(credit.img || '') || String(info.img || '') || '',
+        /* Only the catalogue picture is trusted outright. IMDb's primary
+           image is often a scene still for a guest actor, so it is kept as
+           a last resort, after TVmaze and Wikipedia. */
+        photo: (hit && (hit.avatar_url || hit.photo_url)) || '',
+        _fallback: String(credit.img || '') || String(info.img || '') || '',
         _imdb: credit.imdb,
-        _en: String(credit.en || '')
+        _en: en
       });
     }
 
-    /* Fill the remaining empty portraits from TVmaze / Wikipedia in parallel. */
+    /* Actors the catalogue does not cover: try a clean headshot from TVmaze
+       or Wikipedia first, and only then the IMDb/Wikidata image. */
     const missing = items.filter((it) => !it.photo && it._imdb).slice(0, 8);
     if (missing.length) {
       await Promise.all(missing.map(async (it) => {
@@ -2850,7 +2885,12 @@
       }));
       saveCastCache();
     }
-    items.forEach((it) => { delete it._imdb; delete it._en; });
+    items.forEach((it) => {
+      if (!it.photo && it._fallback) it.photo = it._fallback;
+      delete it._fallback;
+      delete it._imdb;
+      delete it._en;
+    });
     return items.length ? items : null;
   }
 
@@ -4708,6 +4748,7 @@
         historyHidden: stored.historyHidden || {},
         historyClearedAt: stored.historyClearedAt || 0,
         hiddenContinue: stored.hiddenContinue || {},
+        watched: stored.watched || {},
         account: stored.account || null,
         accounts: stored.accounts || {},
         guest: stored.guest || emptyLibrary(),
@@ -4722,6 +4763,7 @@
           state.favorites = acc.favorites || state.favorites || {};
           state.progress = acc.progress || state.progress || {};
           state.history = acc.history || state.history || [];
+          state.watched = acc.watched || state.watched || {};
           state.historyHidden = acc.historyHidden || state.historyHidden || {};
           state.historyClearedAt = acc.historyClearedAt || state.historyClearedAt || 0;
         }
