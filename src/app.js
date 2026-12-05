@@ -155,9 +155,76 @@
   function episodeDisplayName(raw, label) {
     const t = String(raw || '').trim();
     if (!t) return 'Серия ' + label;
-    if (/сезон/i.test(t) && /серия|эпизод/i.test(t)) return 'Серия ' + label;
-    if (/^сезон\s+\d+/i.test(t)) return 'Серия ' + label;
-    return t;
+    /* "1. The Desert Rose" — the number is already in the badge. */
+    const clean = t.replace(/^\s*\d+\s*[.)\-–—]\s*/, '').trim();
+    if (!clean) return 'Серия ' + label;
+    if (/сезон/i.test(clean) && /серия|эпизод/i.test(clean)) return 'Серия ' + label;
+    if (/^сезон\s+\d+/i.test(clean)) return 'Серия ' + label;
+    if (/^\d+\s*(сезон|серия|эпизод)/i.test(clean)) return 'Серия ' + label;
+    return clean;
+  }
+
+  const EP_TITLE_CACHE_KEY = 'nitrate.episodeTitles.v1';
+  let episodeTitleCache = {};
+  try {
+    episodeTitleCache = JSON.parse(localStorage.getItem(EP_TITLE_CACHE_KEY) || '{}') || {};
+  } catch { episodeTitleCache = {}; }
+
+  function rememberEpisodeTitle(id, season, episode, title) {
+    if (!title || /^Серия\s+\d+/i.test(title)) return;
+    episodeTitleCache[id + ':' + season + ':' + episode] = title;
+    const keys = Object.keys(episodeTitleCache);
+    if (keys.length > 900) delete episodeTitleCache[keys[0]];
+    try { localStorage.setItem(EP_TITLE_CACHE_KEY, JSON.stringify(episodeTitleCache)); } catch {}
+  }
+
+  /* Progress created on the phone or by an older build can carry only a
+     season/episode pair. Fill the real episode name lazily on the home row,
+     one playlist request per title, then remember it locally. */
+  async function hydrateContinueTitles() {
+    const myView = view;
+    const cards = [...view.querySelectorAll('[data-continue]')].filter((card) => !card.dataset.contTitle);
+    if (!cards.length) return;
+    const byId = new Map();
+    for (const card of cards) {
+      const id = card.dataset.contId;
+      const season = Number(card.dataset.contSeason);
+      const episode = Number(card.dataset.contEpisode);
+      if (!id || !season || !episode) continue;
+      const cached = episodeTitleCache[id + ':' + season + ':' + episode];
+      if (cached) {
+        card.dataset.contTitle = cached;
+        const sub = card.querySelector('[data-cont-sub]');
+        if (sub) sub.textContent = 'Серия ' + episode + ' · ' + cached;
+        continue;
+      }
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push({ card, season, episode });
+    }
+    await Promise.all([...byId.entries()].map(async ([id, rows]) => {
+      const playlist = await api('/playlist?id=' + encodeURIComponent(id)).catch(() => null);
+      if (view !== myView || !playlist || !Array.isArray(playlist.seasons)) return;
+      for (const row of rows) {
+        const season = playlist.seasons.find((s) => Number(s.season) === row.season);
+        const ep = season && (season.episodes || []).find((e) => Number(e.episode) === row.episode);
+        if (!ep) continue;
+        const title = episodeDisplayName(ep.name || ep.title || '', row.episode);
+        if (!title || /^Серия\s+\d+/i.test(title)) continue;
+        row.card.dataset.contTitle = title;
+        const sub = row.card.querySelector('[data-cont-sub]');
+        if (sub) sub.textContent = 'Серия ' + row.episode + ' · ' + title;
+        rememberEpisodeTitle(id, row.season, row.episode, title);
+        let touched = false;
+        for (const entry of Object.values(state.progress || {})) {
+          if (entry && String(entry.id) === String(id) && Number(entry.season) === row.season &&
+              Number(entry.episode) === row.episode && !entry.episodeTitle) {
+            entry.episodeTitle = title;
+            touched = true;
+          }
+        }
+        if (touched) saveState();
+      }
+    }));
   }
 
   function progressPercent(entry) {
@@ -1537,19 +1604,23 @@
           <button class="section-more" data-action="more" data-href="#/library">Все${icon('chevron-right', 'sm')}</button></div>
         <div class="row-scroll">
           ${cont.map((p) => `
-            <div class="card" role="button" tabindex="0" data-action="open" data-id="${esc(p.id)}">
+            <div class="card" role="button" tabindex="0" data-action="open" data-id="${esc(p.id)}" data-continue data-cont-id="${esc(p.id)}" data-cont-season="${esc(p.season || '')}" data-cont-episode="${esc(p.episode || '')}" data-cont-title="${esc(p.episodeTitle || '')}">
               <div class="card-poster">
                 ${posterImg(p.poster, p.title)}
                 <button class="card-x" data-action="forget" data-id="${esc(p.id)}" title="Убрать из продолжения" aria-label="Убрать из продолжения"><svg class="icon sm"><use href="#i-close"/></svg></button>
                 <div class="card-progress"><i style="width:${progressPercent(p)}%"></i></div>
               </div>
               <div class="card-title">${esc(p.title)}</div>
-              ${p.episodeTitle ? `<div class="card-sub">${esc(p.episodeTitle)}</div>` : ''}
+              ${(p.episode || p.episodeTitle) ? `<div class="card-sub" data-cont-sub>${esc([
+                p.episode ? 'Серия ' + p.episode : '',
+                p.episodeTitle || ''
+              ].filter(Boolean).join(' · '))}</div>` : ''}
             </div>`).join('')}
         </div>
       </section>` : '';
 
     setView(`<div class="page">${hero}<div class="rows">${contRow}${data.map((r) => rowSection(r.title, r.items, { more: r.more })).join('')}</div></div>`);
+    hydrateContinueTitles().catch(() => {});
   }
 
   /* -------------------------------------------------------------- catalog */
@@ -2190,7 +2261,7 @@
         ? position > 20 || (duration > 0 && position / duration >= 0.05)
         : flag;
       const label = ep.episode_label || ep.episode;
-      const title = episodeDisplayName(ep.title || ep.name || '', label);
+      const title = episodeDisplayName(ep.name || ep.title || '', label);
       const mins = ep.duration ? Math.round(ep.duration / 60) : null;
       return `
         <div class="ep${watched ? ' watched' : ''}" role="button" tabindex="0" data-action="episode" data-season="${esc(season.season)}" data-episode="${esc(ep.episode)}">
@@ -2727,9 +2798,18 @@
 
     const nameFor = await imdbNames(credits.map((c) => c.imdb));
     const byRu = new Map();
+    const byChar = new Map();
     for (const actor of actors) {
       const ru = normName(actor.name);
       if (ru && !byRu.has(ru)) byRu.set(ru, actor);
+      /* The catalogue is Kinopoisk-derived: its portraits are the ones that
+         actually load in-app. Episode credits only carry English names, so
+         the character is the reliable bridge when the Russian label differs. */
+      const chars = Array.isArray(actor.characters) ? actor.characters : [actor.character];
+      for (const value of chars) {
+        const key = normName(value);
+        if (key && !byChar.has(key)) byChar.set(key, actor);
+      }
     }
 
     const items = [];
@@ -2740,7 +2820,10 @@
           !inPlot([credit.character, ...(credit.characters || []), renamed])) continue;
       const info = nameFor(credit.imdb) || {};
       const ru = String(info.ru || '').trim();
-      const hit = ru ? byRu.get(normName(ru)) : null;
+      const hit = (ru && byRu.get(normName(ru))) ||
+        [renamed, credit.character, ...(credit.characters || [])]
+          .map((value) => byChar.get(normName(value)))
+          .find(Boolean) || null;
       const name = (hit && hit.name) || ru || String(credit.en || '').trim();
       if (!name) continue;
       items.push({
@@ -2748,9 +2831,8 @@
         name,
         role: renamed || credit.character || '',
         alias: credit.characters.slice(1).join(' / '),
-        photo: String(credit.img || '') ||
-          (hit && (hit.avatar_url || hit.photo_url)) ||
-          String(info.img || '') || '',
+        photo: (hit && (hit.avatar_url || hit.photo_url)) ||
+          String(credit.img || '') || String(info.img || '') || '',
         _imdb: credit.imdb,
         _en: String(credit.en || '')
       });

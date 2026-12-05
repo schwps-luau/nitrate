@@ -814,6 +814,11 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
 /* ------------------------------------------------ custom dropdowns / numbers */
 
 .dd { position: relative; min-width: 132px; }
+/* An open menu has to paint above the next settings card. Hovering a card adds
+   a transform, which creates a stacking context, so lift the whole card while
+   one of its dropdowns is open instead of only the absolute menu. */
+.setting-card:has(.dd.open) { position: relative; z-index: 30; }
+.dd.open { z-index: 70; }
 .dd-btn {
   display: flex;
   align-items: center;
@@ -2152,6 +2157,13 @@ body.route-in #view { animation: routeIn .28s var(--ease) both; }
 .ep-mark:hover { opacity: .9; background: var(--surface-2); color: var(--text); }
 .ep-mark.on { opacity: 1; color: var(--text); }
 .ep-mark:focus-visible { outline: none; opacity: 1; box-shadow: 0 0 0 2px var(--line-2); }
+/* On the title page the mark is an action, not a permanent badge: unwatched
+   episodes stay clean, and the check appears on hover/focus or when watched. */
+#ep-grid .ep-mark { opacity: 0; }
+#ep-grid .ep:hover .ep-mark,
+#ep-grid .ep:focus-within .ep-mark,
+#ep-grid .ep-mark.on,
+#ep-grid .ep-mark:focus-visible { opacity: 1; }
 
 /* Free subtitle position + configurable plate size */
 .subs-layer {
@@ -2165,34 +2177,47 @@ body.route-in #view { animation: routeIn .28s var(--ease) both; }
 
 /* ------------------------------------------- 0.5.7: menu alpha & picker */
 
-/* Shared alpha for the player menu shell and every button inside it. */
+/* Shared alpha for the player menu shell and every control inside it. The
+   values are neutral greys, not the blue-tinted theme surface, so a
+   transparent panel does not leave solid blue chips on top of the video. */
 #player { --ui-a: 1; }
 .player-panel {
   background: linear-gradient(180deg,
-    rgba(13, 14, 17, calc(.84 * var(--ui-a))),
-    rgba(8, 9, 11, calc(.9 * var(--ui-a))));
+    rgba(11, 11, 13, calc(.78 * var(--ui-a))),
+    rgba(7, 7, 9, calc(.86 * var(--ui-a))));
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .55);
 }
+.player-panel .panel-tab,
+.player-panel .player-btn,
 .player-panel .panel-row,
 .player-panel .panel-toggle,
 .player-panel .chip,
 .player-panel .subs-swatch,
 .player-panel .subs-custom,
+.player-panel .panel-link,
+.player-panel .dd-btn,
 .player-panel .btn {
-  background-color: rgba(23, 26, 31, calc(.92 * var(--ui-a)));
+  background-color: rgba(30, 30, 33, calc(.62 * var(--ui-a)));
+  border-color: rgba(255, 255, 255, calc(.09 * var(--ui-a)));
 }
+.player-panel .panel-tab:hover,
+.player-panel .player-btn:hover,
 .player-panel .panel-row:hover,
 .player-panel .panel-toggle:hover,
 .player-panel .chip:hover,
 .player-panel .subs-swatch:hover,
 .player-panel .subs-custom:hover,
+.player-panel .panel-link:hover,
+.player-panel .dd-btn:hover,
 .player-panel .btn:hover {
-  background-color: rgba(36, 40, 47, calc(.94 * var(--ui-a)));
+  background-color: rgba(48, 48, 52, calc(.72 * var(--ui-a)));
 }
 .player-panel .panel-row.active,
 .player-panel .panel-row.watched,
 .player-panel .chip.active,
-.player-panel .subs-swatch.active {
-  background-color: rgba(42, 46, 54, calc(.94 * var(--ui-a)));
+.player-panel .subs-swatch.active,
+.player-panel .panel-tab.active {
+  background-color: rgba(64, 64, 69, calc(.78 * var(--ui-a)));
 }
 
 /* Own-colour trigger in the subtitle tab. */

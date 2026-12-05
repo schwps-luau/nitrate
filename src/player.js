@@ -1011,7 +1011,7 @@
      visible through the whole surface, not only the panel behind them. */
   function applyPlayerOpacity() {
     const value = Math.max(0, Math.min(100, numOr(settings.playerMenuOpacity, 0)));
-    player.style.setProperty('--ui-a', String(1 - value / 100 * 0.38));
+    player.style.setProperty('--ui-a', String(1 - value / 100 * 0.58));
   }
 
   function hexToRgb(hex) {
@@ -1485,10 +1485,8 @@
     return Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(raw * 4) / 4));
   };
   const fmtSpeed = (v) => {
-    const q = Math.round(v * 4) / 4;
-    const whole = Math.floor(q);
-    const rest = { 0.25: '¼', 0.5: '½', 0.75: '¾' }[q - whole] || '';
-    return (whole ? String(whole) : '') + rest + '×';
+    const speed = Math.max(SPEED_MIN, Math.min(SPEED_MAX, Number(v) || 1));
+    return Math.round(speed * 100) + '%';
   };
   const normalizeSpeed = (v) => {
     const n = Number(v);
@@ -1610,7 +1608,7 @@
         '<div class="panel-slider speed-slider">' +
           '<input id="speed-range" type="range" min="0" max="100" step="1" value="' + speedToPct(speed) + '" aria-label="Скорость воспроизведения" />' +
           '<div class="speed-marks">' +
-            '<span style="left:0%">¼×</span><span style="left:50%">1×</span><span style="left:100%">3×</span>' +
+            '<span style="left:0%">25%</span><span style="left:50%">100%</span><span style="left:100%">300%</span>' +
           '</div>' +
         '</div>' +
       '</div>' +
