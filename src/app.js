@@ -2183,7 +2183,12 @@
       const prog = Store.progressForEpisode(info.id, season.season, ep.episode);
       const position = Number(prog && prog.position) || 0;
       const duration = Number(prog && prog.duration) || 0;
-      const watched = position > 20 || (duration > 0 && position / duration >= 0.05);
+      /* A manual mark wins over the position heuristic, so a finished episode
+         can be put back to unwatched without rewinding the progress bar. */
+      const flag = Store.watchedFlag(info.id, season.season, ep.episode);
+      const watched = flag === null
+        ? position > 20 || (duration > 0 && position / duration >= 0.05)
+        : flag;
       const label = ep.episode_label || ep.episode;
       const title = episodeDisplayName(ep.title || ep.name || '', label);
       const mins = ep.duration ? Math.round(ep.duration / 60) : null;
@@ -2194,13 +2199,30 @@
             <div class="ep-name">${esc(title)}</div>
             <div class="ep-sub">${mins ? mins + ' мин' : ''}</div>
           </div>
-          ${watched ? `<svg class="icon sm ep-check" aria-hidden="true"><use href="#i-check"/></svg>` : ''}
+          <button class="ep-mark${watched ? ' on' : ''}" type="button" data-ep-mark="${esc(ep.episode)}" aria-pressed="${watched}" title="${watched ? 'Просмотрено' : 'Отметить просмотренной'}" aria-label="${watched ? 'Просмотрено' : 'Отметить просмотренной'}">
+            <svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg>
+          </button>
         </div>`;
     }).join('');
   }
 
   function bindEpisodeClicks(season, info, playlist) {
     if (!season) return;
+    view.querySelectorAll('#ep-grid [data-ep-mark]').forEach((mark) => {
+      mark.onclick = (ev) => {
+        ev.stopPropagation();
+        const card = mark.closest('.ep');
+        const s = Number(card && card.dataset.season);
+        const e = Number(card && card.dataset.episode);
+        const next = !mark.classList.contains('on');
+        Store.setEpisodeWatched(info.id, s, e, next);
+        mark.classList.toggle('on', next);
+        mark.setAttribute('aria-pressed', String(next));
+        mark.title = next ? 'Просмотрено' : 'Отметить просмотренной';
+        mark.setAttribute('aria-label', mark.title);
+        if (card) card.classList.toggle('watched', next);
+      };
+    });
     view.querySelectorAll('#ep-grid [data-action="episode"]').forEach((el) => {
       el.onclick = () => {
         const s = Number(el.dataset.season);
@@ -2341,9 +2363,10 @@
      Wikidata by IMDb id) and from IMDb's own portrait images. Everything is
      cached for 30 days. */
 
-  /* v2 adds IMDb portraits to the cached billing block, so old entries have to
-     be refetched once instead of showing initials for another month. */
-  const CAST_CACHE_KEY = 'nitrate.castCache.v2';
+  /* v3 stores only curated IMDb portraits (primaryImage with real dimensions)
+     and fills the rest from TVmaze/Wikipedia, so gallery stills and costume
+     shots from the old cache are not reused. */
+  const CAST_CACHE_KEY = 'nitrate.castCache.v3';
   const CAST_TTL = 30 * 24 * 60 * 60 * 1000;
   /* A miss is retried sooner than a hit, because IMDb and Wikidata keep
      growing while the catalogue does not. */
@@ -2364,6 +2387,8 @@
 
   function loadCastCache() {
     try {
+      /* Drop the previous cache format so its gallery stills never resurface. */
+      localStorage.removeItem('nitrate.castCache.v2');
       const obj = JSON.parse(localStorage.getItem(CAST_CACHE_KEY) || 'null');
       if (!obj || obj.v !== 2) return;
       for (const bucket of ['series', 'episodes', 'credits', 'names']) {
@@ -2528,8 +2553,8 @@
     const data = await imdbQuery(
       'query { title(id: ' + gqlString(tt) + ') { plot { plotText { plainText } } ' +
       'credits(first: 100, filter: { categories: ["actor", "actress"] }) ' +
-      '{ edges { node { name { id nameText { text } primaryImage { url } ' +
-      'images(first: 1) { edges { node { url } } } } ... on Cast { characters { name } } } } } } }'
+      '{ edges { node { name { id nameText { text } primaryImage { url width height } } ' +
+      '... on Cast { characters { name } } } } } } }'
     );
     const conn = data && data.title && data.title.credits;
     const plot = String((data && data.title && data.title.plot && data.title.plot.plotText && data.title.plot.plotText.plainText) || '');
@@ -2543,18 +2568,16 @@
       const characters = (Array.isArray(node.characters) ? node.characters : [])
         .map((c) => String((c && c.name) || '').trim())
         .filter(Boolean);
-      /* primaryImage is a curated portrait; `images` catches people whose
-         gallery exists but has no primary pick. Both are hotlinked from IMDb's
-         own CDN, the same source the web client uses. */
-      const alt = node.name.images && node.name.images.edges && node.name.images.edges[0];
-      const img = (node.name.primaryImage && node.name.primaryImage.url) ||
-        (alt && alt.node && alt.node.url) || '';
+      /* Only a curated portrait counts. A wide still or a gallery frame crops
+         badly into a round avatar, so it is skipped and the next source tried. */
+      const pr = node.name.primaryImage;
+      const portrait = pr && (!pr.width || !pr.height || pr.height >= pr.width * 0.9);
       list.push({
         imdb: id,
         en: (node.name.nameText && node.name.nameText.text) || '',
         character: characters[0] || '',
         characters,
-        img
+        img: portrait ? String(pr.url || '') : ''
       });
     }
     if (!list.length) return { list: [], plot };
@@ -2725,8 +2748,9 @@
         name,
         role: renamed || credit.character || '',
         alias: credit.characters.slice(1).join(' / '),
-        photo: (hit && (hit.avatar_url || hit.photo_url)) ||
-          String(credit.img || '') || String(info.img || '') || '',
+        photo: String(credit.img || '') ||
+          (hit && (hit.avatar_url || hit.photo_url)) ||
+          String(info.img || '') || '',
         _imdb: credit.imdb,
         _en: String(credit.en || '')
       });

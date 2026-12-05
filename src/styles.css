@@ -2162,3 +2162,164 @@ body.route-in #view { animation: routeIn .28s var(--ease) both; }
 .subs-box {
   padding: calc(var(--sub-pad, 12) * 0.55px) calc(var(--sub-pad, 12) * 1.2px);
 }
+
+/* ------------------------------------------- 0.5.7: menu alpha & picker */
+
+/* Shared alpha for the player menu shell and every button inside it. */
+#player { --ui-a: 1; }
+.player-panel {
+  background: linear-gradient(180deg,
+    rgba(13, 14, 17, calc(.84 * var(--ui-a))),
+    rgba(8, 9, 11, calc(.9 * var(--ui-a))));
+}
+.player-panel .panel-row,
+.player-panel .panel-toggle,
+.player-panel .chip,
+.player-panel .subs-swatch,
+.player-panel .subs-custom,
+.player-panel .btn {
+  background-color: rgba(23, 26, 31, calc(.92 * var(--ui-a)));
+}
+.player-panel .panel-row:hover,
+.player-panel .panel-toggle:hover,
+.player-panel .chip:hover,
+.player-panel .subs-swatch:hover,
+.player-panel .subs-custom:hover,
+.player-panel .btn:hover {
+  background-color: rgba(36, 40, 47, calc(.94 * var(--ui-a)));
+}
+.player-panel .panel-row.active,
+.player-panel .panel-row.watched,
+.player-panel .chip.active,
+.player-panel .subs-swatch.active {
+  background-color: rgba(42, 46, 54, calc(.94 * var(--ui-a)));
+}
+
+/* Own-colour trigger in the subtitle tab. */
+.subs-custom {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 38px;
+  margin-top: 10px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color .13s var(--ease), border-color .13s var(--ease), color .13s var(--ease);
+}
+.subs-custom:hover { border-color: var(--line-2); color: var(--text); }
+.subs-custom-dot {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .4), 0 0 0 3px rgba(255, 255, 255, .07);
+}
+.subs-custom em {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-style: normal;
+  color: var(--text-3);
+  text-transform: uppercase;
+}
+
+/* Themed HSV colour popover, always dark even on the contrast theme. */
+.cp-pop {
+  position: fixed;
+  z-index: 80;
+  width: 240px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 14px;
+  background: #14161a;
+  color: #f2f3f5;
+  box-shadow: 0 26px 70px rgba(0, 0, 0, .78), inset 0 1px 0 rgba(255, 255, 255, .05);
+  animation: cpIn .16s var(--ease) both;
+}
+@keyframes cpIn {
+  from { opacity: 0; transform: translateY(-4px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.cp-area {
+  position: relative;
+  height: 140px;
+  border-radius: 9px;
+  cursor: crosshair;
+  touch-action: none;
+  background:
+    linear-gradient(to top, #000, rgba(0, 0, 0, 0)),
+    linear-gradient(to right, #fff, var(--cp-hue, #f00));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+}
+.cp-thumb {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .45), 0 2px 8px rgba(0, 0, 0, .4);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.cp-hue {
+  position: relative;
+  height: 12px;
+  margin-top: 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: none;
+  background: linear-gradient(to right, #f00, #ff0 16.67%, #0f0 33.33%, #0ff 50%, #00f 66.67%, #f0f 83.33%, #f00);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+}
+.cp-hue .cp-thumb { top: 50%; }
+.cp-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.cp-preview {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 3px rgba(0, 0, 0, .25);
+}
+.cp-hex {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 8px;
+  background: #1d2025;
+  color: #f2f3f5;
+  font: 12px var(--mono);
+  text-align: center;
+  text-transform: uppercase;
+}
+.cp-hex:focus { outline: none; border-color: rgba(255, 255, 255, .28); background: #23272d; }
+.cp-done {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 8px;
+  background: #24282e;
+  color: #f2f3f5;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cp-done:hover { background: #2e333a; }
+.cp-swatches { display: flex; gap: 7px; margin-top: 10px; }
+.cp-swatch {
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25);
+  cursor: pointer;
+  transition: transform .12s var(--ease);
+}
+.cp-swatch:hover { transform: translateY(-1px); }

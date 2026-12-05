@@ -282,6 +282,7 @@
     applyEqualizer();
     applySubtitleStyle();
     applyVideoFit();
+    applyPlayerOpacity();
     fallbackTried = false;
     activeKind = '';
     activeUrl = '';
@@ -304,7 +305,7 @@
     resetMedia();
     applyVolume();
     video.defaultPlaybackRate = settings.speed || 1;
-    video.playbackRate = settings.speed || 1;
+    video.playbackRate = normalizeSpeed(settings.speed || 1);
     clearTimeout(toastTimer);
     toastEl.hidden = true;
     $('player-title').textContent = opts.meta?.title || opts.title || '';
@@ -626,7 +627,7 @@
         /* Attaching a MediaSource resets the element to its default rate, so
            the saved speed has to be applied again here. */
         video.defaultPlaybackRate = settings.speed || 1;
-        video.playbackRate = settings.speed || 1;
+        video.playbackRate = normalizeSpeed(settings.speed || 1);
         applyPreferredLevel();
         applyPreferredAudio();
         seekTo(startAt);
@@ -827,13 +828,16 @@
 
   /* ---------------------------------------------------- color & equalizer */
 
+  /* Picture modes follow the sets used by TVs and monitors: a neutral base,
+     cinema, warm, cool, soft and night. "Мягкий" keeps the curve the app had
+     before 0.5.6, so the familiar look is back. */
   const COLOR_PRESETS = [
     ['off', 'Выкл', { brightness: 1, contrast: 1, saturation: 1, hue: 0 }],
-    ['light', 'Светлый', { brightness: 1.07, contrast: .97, saturation: 1.03, hue: 0 }],
-    ['tender', 'Нежный', { brightness: 1.04, contrast: .96, saturation: 1.04, hue: 6 }],
-    ['soft', 'Мягкий', { brightness: 1.03, contrast: .93, saturation: .97, hue: 0 }],
-    ['cinema', 'Кино', { brightness: 1.02, contrast: 1.09, saturation: 1.06, hue: -4 }],
-    ['night', 'Ночь', { brightness: .87, contrast: 1.07, saturation: .93, hue: -2 }]
+    ['cinema', 'Кино', { brightness: 1.04, contrast: 1.12, saturation: 1.08, hue: -4 }],
+    ['warm', 'Тёплый', { brightness: 1.05, contrast: 1.04, saturation: 1.14, hue: 6 }],
+    ['cool', 'Холодный', { brightness: 1.02, contrast: 1.06, saturation: .94, hue: -9 }],
+    ['soft', 'Мягкий', { brightness: 1.05, contrast: .94, saturation: 1.02, hue: 0 }],
+    ['night', 'Ночь', { brightness: .84, contrast: 1.1, saturation: .9, hue: -2 }]
   ];
 
   const COLOR_KEYS = [
@@ -845,14 +849,18 @@
 
   const EQ_BANDS = [60, 230, 910, 3600, 14000];
   const EQ_LABELS = ['60', '230', '910', '3.6k', '14k'];
+  /* Rock, pop, live, classical and club are the published VLC equalizer
+     curves mapped from its ten bands onto the five filters used here.
+     "Мягкий" and "Ночь" are the curves the app already had. */
   const EQ_PRESETS = [
     ['off', 'Выкл', [0, 0, 0, 0, 0]],
-    ['light', 'Светлый', [1, 1, 0, 2, 3]],
-    ['tender', 'Нежный', [1, 0, 1, 1, 1]],
     ['soft', 'Мягкий', [2, 1, 0, -1, -2]],
-    ['high', 'Высокие', [-1, 0, 1, 3, 5]],
-    ['low', 'Низкие', [6, 4, 1, 0, -1]],
-    ['voice', 'Чувствительный', [-2, 0, 4, 3, -1]]
+    ['night', 'Ночь', [3, 2, 0, -3, -5]],
+    ['rock', 'Рок', [8, 0, -6, 5, 11]],
+    ['pop', 'Поп', [-2, 6, 7, 0, -2]],
+    ['classical', 'Классика', [0, 0, 0, -7, -10]],
+    ['live', 'Живой', [-5, 2, 6, 4, 2]],
+    ['club', 'Клуб', [0, 4, 6, 5, 0]]
   ];
 
   let audioCtx = null;
@@ -862,6 +870,7 @@
   let eqSaveTimer = null;
   let subSaveTimer = null;
   let speedSaveTimer = null;
+  let uiSaveTimer = null;
   let bufferTimer = 0;
 
   /* Subtitle styling. The native cue renderer ignores almost everything, so the
@@ -998,6 +1007,13 @@
     video.style.objectFit = fit === 'cover' ? 'cover' : fit === 'fill' ? 'fill' : 'contain';
   }
 
+  /* The player menu and its buttons share one alpha so the live backdrop stays
+     visible through the whole surface, not only the panel behind them. */
+  function applyPlayerOpacity() {
+    const value = Math.max(0, Math.min(100, numOr(settings.playerMenuOpacity, 0)));
+    player.style.setProperty('--ui-a', String(1 - value / 100 * 0.38));
+  }
+
   function hexToRgb(hex) {
     const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
     if (!m) return '8, 10, 12';
@@ -1032,6 +1048,163 @@
       h /= 6;
     }
     return [h * 360, sat * 100, l * 100];
+  }
+
+  function hexToHsv(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    if (!m) return { h: 0, s: 0, v: 1 };
+    const r = parseInt(m[1], 16) / 255;
+    const g = parseInt(m[2], 16) / 255;
+    const b = parseInt(m[3], 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    let h = 0;
+    if (d) {
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60;
+    }
+    return { h, s: max ? d / max : 0, v: max };
+  }
+
+  function hsvToHex(h, s, v) {
+    const c = v * s;
+    const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+    const m = v - c;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    return '#' + [r, g, b].map((n) => {
+      return Math.round((n + m) * 255).toString(16).padStart(2, '0');
+    }).join('');
+  }
+
+  let colorPop = null;
+
+  function closeColorPicker() {
+    if (!colorPop) return;
+    const { pop, onKey, onDown } = colorPop;
+    if (onKey) document.removeEventListener('keydown', onKey, true);
+    if (onDown) document.removeEventListener('pointerdown', onDown, true);
+    if (pop && pop.isConnected) pop.remove();
+    colorPop = null;
+  }
+
+  /* A themed HSV picker in the spirit of the ReactBits colour popover: a
+     saturation/value square, a hue rail, a hex field and preset swatches.
+     It never opens the white native Windows dialog. */
+  function openColorPicker(anchor, initial, onPick) {
+    closeColorPicker();
+    const pop = document.createElement('div');
+    pop.className = 'cp-pop';
+    pop.innerHTML =
+      '<div class="cp-area" role="slider" tabindex="0" aria-label="Насыщенность и яркость"><span class="cp-thumb"></span></div>' +
+      '<div class="cp-hue" role="slider" tabindex="0" aria-label="Оттенок"><span class="cp-thumb"></span></div>' +
+      '<div class="cp-foot">' +
+        '<span class="cp-preview"></span>' +
+        '<input class="cp-hex" maxlength="7" spellcheck="false" aria-label="Цвет в HEX" value="' + esc(initial) + '">' +
+        '<button class="cp-done" type="button">Готово</button>' +
+      '</div>' +
+      '<div class="cp-swatches">' +
+        SUB_COLORS.map(([hex, label]) =>
+          '<button class="cp-swatch" type="button" data-cp-hex="' + hex + '" title="' + label + '" aria-label="' + label + '" style="background:' + hex + '"></button>'
+        ).join('') +
+      '</div>';
+    document.body.appendChild(pop);
+
+    const rect = anchor.getBoundingClientRect();
+    const width = pop.offsetWidth || 240;
+    const height = pop.offsetHeight || 300;
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
+    const below = rect.bottom + 8;
+    const top = below + height > window.innerHeight - 8
+      ? Math.max(8, rect.top - height - 8)
+      : below;
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+
+    const area = pop.querySelector('.cp-area');
+    const hue = pop.querySelector('.cp-hue');
+    const thumb = area.querySelector('.cp-thumb');
+    const hueThumb = hue.querySelector('.cp-thumb');
+    const preview = pop.querySelector('.cp-preview');
+    const hexInput = pop.querySelector('.cp-hex');
+    let hsv = hexToHsv(initial);
+
+    const emit = (commit) => {
+      const hex = hsvToHex(hsv.h, hsv.s, hsv.v);
+      const pure = hsvToHex(hsv.h, 1, 1);
+      area.style.setProperty('--cp-hue', pure);
+      thumb.style.left = (hsv.s * 100).toFixed(1) + '%';
+      thumb.style.top = ((1 - hsv.v) * 100).toFixed(1) + '%';
+      hueThumb.style.left = (hsv.h / 360 * 100).toFixed(1) + '%';
+      preview.style.background = hex;
+      if (document.activeElement !== hexInput) hexInput.value = hex;
+      if (commit) onPick(hex);
+    };
+
+    const drag = (el, read) => {
+      let active = false;
+      const move = (event) => {
+        const box = el.getBoundingClientRect();
+        const x = Math.max(0, Math.min(1, (event.clientX - box.left) / Math.max(box.width, 1)));
+        const y = Math.max(0, Math.min(1, (event.clientY - box.top) / Math.max(box.height, 1)));
+        read(x, y);
+        emit(true);
+      };
+      el.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        active = true;
+        try { el.setPointerCapture(event.pointerId); } catch { active = true; }
+        move(event);
+      });
+      el.addEventListener('pointermove', (event) => { if (active) move(event); });
+      const end = () => { active = false; };
+      el.addEventListener('pointerup', end);
+      el.addEventListener('pointercancel', end);
+      el.addEventListener('lostpointercapture', end);
+    };
+
+    drag(area, (x, y) => { hsv.s = x; hsv.v = 1 - y; });
+    drag(hue, (x) => { hsv.h = Math.min(359.9, x * 360); });
+
+    hexInput.addEventListener('input', () => {
+      const raw = hexInput.value.trim();
+      const hex = raw.startsWith('#') ? raw : '#' + raw;
+      if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
+      hsv = hexToHsv(hex);
+      emit(true);
+    });
+    hexInput.addEventListener('blur', () => { hexInput.value = hsvToHex(hsv.h, hsv.s, hsv.v); });
+    pop.querySelectorAll('[data-cp-hex]').forEach((swatch) => {
+      swatch.onclick = () => {
+        hsv = hexToHsv(swatch.dataset.cpHex);
+        emit(true);
+      };
+    });
+    pop.querySelector('.cp-done').onclick = closeColorPicker;
+
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeColorPicker();
+    };
+    const onDown = (event) => {
+      if (pop.contains(event.target) || anchor.contains(event.target)) return;
+      closeColorPicker();
+    };
+    document.addEventListener('keydown', onKey, true);
+    setTimeout(() => document.addEventListener('pointerdown', onDown, true), 0);
+    colorPop = { pop, onKey, onDown };
+    emit(false);
   }
 
   /* Saturation applies to the chosen text colour, not to the whole layer, so
@@ -1294,6 +1467,35 @@
     return tabs;
   }
 
+  /* Speed is shown as whole numbers and quarters — ¼×, ½×, 1×, 1½×, 3× —
+     so the readout is a concrete value without a decimal point. */
+  const SPEED_MIN = 0.25;
+  const SPEED_MAX = 3;
+  const speedToPct = (v) => {
+    const x = Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
+    return x <= 1
+      ? ((x - SPEED_MIN) / (1 - SPEED_MIN)) * 50
+      : 50 + ((x - 1) / (SPEED_MAX - 1)) * 50;
+  };
+  const pctToSpeed = (p) => {
+    const x = Math.max(0, Math.min(100, p));
+    const raw = x <= 50
+      ? SPEED_MIN + (x / 50) * (1 - SPEED_MIN)
+      : 1 + ((x - 50) / 50) * (SPEED_MAX - 1);
+    return Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(raw * 4) / 4));
+  };
+  const fmtSpeed = (v) => {
+    const q = Math.round(v * 4) / 4;
+    const whole = Math.floor(q);
+    const rest = { 0.25: '¼', 0.5: '½', 0.75: '¾' }[q - whole] || '';
+    return (whole ? String(whole) : '') + rest + '×';
+  };
+  const normalizeSpeed = (v) => {
+    const n = Number(v);
+    if (!n || !isFinite(n)) return 1;
+    return Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(n * 4) / 4));
+  };
+
   function openPanel(tab, source) {
     if (!current && !seriesEpisodes.length) return;
     if (panelOpen && panelSource === source && source) { closePanel(); return; }
@@ -1314,6 +1516,7 @@
 
   function closePanel() {
     if (!panelOpen) return;
+    closeColorPicker();
     clearInterval(bufferTimer);
     bufferTimer = 0;
     panelOpen = false;
@@ -1329,6 +1532,7 @@
 
   function renderPanel() {
     if (!panelOpen) return;
+    closeColorPicker();
     const tabs = panelTabsList();
     const currentTab = tabs.find((t) => t[0] === panelTab) ? panelTab : 'video';
     panelTab = currentTab;
@@ -1364,26 +1568,7 @@
         return '<button class="chip' + (active ? ' active' : '') + '" data-q="' + i + '">' + label + '</button>';
       }).join('');
 
-    const speed = Number(video.playbackRate) || 1;
-    const SPEED_MIN = 0.2;
-    const SPEED_MID = 1;
-    const SPEED_MAX = 3;
-    const speedToPct = (v) => {
-      const x = Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
-      return x <= SPEED_MID
-        ? ((x - SPEED_MIN) / (SPEED_MID - SPEED_MIN)) * 50
-        : 50 + ((x - SPEED_MID) / (SPEED_MAX - SPEED_MID)) * 50;
-    };
-    const pctToSpeed = (p) => {
-      const x = Math.max(0, Math.min(100, p));
-      return x <= 50
-        ? SPEED_MIN + (x / 50) * (SPEED_MID - SPEED_MIN)
-        : SPEED_MID + ((x - 50) / 50) * (SPEED_MAX - SPEED_MID);
-    };
-    const fmtSpeed = (v) => {
-      const r = Math.round(v * 10) / 10;
-      return String(r).replace('.', ',') + 'x';
-    };
+    const speed = normalizeSpeed(video.playbackRate || 1);
 
     const fit = String(settings.videoFit || 'contain');
     const FIT_MODES = [
@@ -1395,6 +1580,7 @@
       '<button class="chip' + (fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
     ).join('');
     const fitLabel = (FIT_MODES.find(([id]) => id === fit) || FIT_MODES[0])[2];
+    const uiOpacity = Math.max(0, Math.min(100, Math.round(numOr(settings.playerMenuOpacity, 0))));
 
     const presetChips = COLOR_PRESETS.map(([id, label]) =>
       '<button class="chip' + (cg.preset === id ? ' active' : '') + '" data-color="' + id + '">' + label + '</button>'
@@ -1420,17 +1606,25 @@
         '</div>' +
       '</div>' +
       '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Скорость</span></div>' +
+        '<div class="panel-section-head"><span>Скорость</span><em id="speed-val">' + fmtSpeed(speed) + '</em></div>' +
         '<div class="panel-slider speed-slider">' +
           '<input id="speed-range" type="range" min="0" max="100" step="1" value="' + speedToPct(speed) + '" aria-label="Скорость воспроизведения" />' +
           '<div class="speed-marks">' +
-            '<span style="left:0%">0.2x</span><span style="left:50%">1x</span><span style="left:100%">3x</span>' +
+            '<span style="left:0%">¼×</span><span style="left:50%">1×</span><span style="left:100%">3×</span>' +
           '</div>' +
         '</div>' +
       '</div>' +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Масштаб</span><em>' + fitLabel + '</em></div>' +
         '<div class="chips">' + fitChips + '</div>' +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Интерфейс</span><em>меню</em></div>' +
+        '<div class="panel-slider">' +
+          '<label for="ui-opacity">Прозрачность меню</label>' +
+          '<output id="ui-opacity-val">' + uiOpacity + '%</output>' +
+          '<input id="ui-opacity" type="range" min="0" max="100" step="1" value="' + uiOpacity + '" aria-label="Прозрачность меню" />' +
+        '</div>' +
       '</div>' +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Цветокоррекция</span><button class="panel-link" data-color-reset>Сбросить</button></div>' +
@@ -1468,13 +1662,28 @@
     if (speedRange) {
       const out = panelBody.querySelector('#speed-val');
       speedRange.oninput = () => {
-        const value = Math.round(pctToSpeed(Number(speedRange.value)) * 100) / 100;
+        const value = pctToSpeed(Number(speedRange.value));
         video.playbackRate = value;
         settings.speed = value;
         if (out) out.textContent = fmtSpeed(value);
         clearTimeout(speedSaveTimer);
         speedSaveTimer = setTimeout(() => {
           if (window.LiftStore) window.LiftStore.patchSettings({ speed: value });
+        }, 160);
+      };
+    }
+
+    const uiRange = panelBody.querySelector('#ui-opacity');
+    if (uiRange) {
+      const out = panelBody.querySelector('#ui-opacity-val');
+      uiRange.oninput = () => {
+        const value = Math.max(0, Math.min(100, Number(uiRange.value) || 0));
+        settings.playerMenuOpacity = value;
+        if (out) out.textContent = value + '%';
+        applyPlayerOpacity();
+        clearTimeout(uiSaveTimer);
+        uiSaveTimer = setTimeout(() => {
+          if (window.LiftStore) window.LiftStore.patchSettings({ playerMenuOpacity: value });
         }, 160);
       };
     }
@@ -1733,10 +1942,14 @@
       section('Фон', '', 
         '<div class="panel-hint" style="margin:0 0 6px">Цвет плашки</div>' +
         swatches('subbgcolor', SUB_BG_COLORS, s.bgColor) +
-        slider('Прозрачность', 'subtitleBg', s.bg, 0, 100, 1, SUB_FMT.subtitleBg) +
+        slider('Прозрачность плашки', 'subtitleBg', s.bg, 0, 100, 1, SUB_FMT.subtitleBg) +
         slider('Размер плашки', 'subtitlePad', s.pad, 0, 30, 1, SUB_FMT.subtitlePad)) +
       section('Цвет текста', '', swatches('subcolor', SUB_COLORS, s.color) +
-        '<div class="subs-swatches" style="margin-top:10px"><input id="sub-color-input" type="color" value="' + s.color + '" aria-label="Свой цвет текста"></div>' +
+        '<button class="subs-custom" id="sub-color-trigger" type="button" aria-label="Свой цвет текста">' +
+          '<i class="subs-custom-dot" id="sub-color-dot" style="background:' + s.color + '"></i>' +
+          '<span>Свой цвет</span>' +
+          '<em id="sub-color-hex">' + esc(s.color) + '</em>' +
+        '</button>' +
         slider('Насыщенность', 'subtitleSat', s.sat, 0, 200, 5, SUB_FMT.subtitleSat)) +
       section('Размер', '', slider('Кегль', 'subtitleSize', s.size, 12, 48, 1, SUB_FMT.subtitleSize)) +
       section('Шрифт', '', chips('subfont', [
@@ -1774,8 +1987,18 @@
     panelBody.querySelectorAll('[data-subbgcolor]').forEach((btn) => {
       btn.onclick = () => { setSubSetting({ subtitleBgColor: btn.dataset.subbgcolor }); refresh(); };
     });
-    const customColor = panelBody.querySelector('#sub-color-input');
-    if (customColor) customColor.oninput = () => setSubSetting({ subtitleColor: customColor.value });
+    const customColor = panelBody.querySelector('#sub-color-trigger');
+    if (customColor) {
+      customColor.onclick = () => {
+        openColorPicker(customColor, s.color, (hex) => {
+          setSubSetting({ subtitleColor: hex });
+          const dot = panelBody.querySelector('#sub-color-dot');
+          const out = panelBody.querySelector('#sub-color-hex');
+          if (dot) dot.style.background = hex;
+          if (out) out.textContent = hex;
+        });
+      };
+    }
     panelBody.querySelectorAll('[data-subrange]').forEach((input) => {
       input.oninput = () => {
         const key = input.dataset.subrange;
@@ -2051,7 +2274,7 @@
     pendingSeek = resumeAt;
     resetMedia();
     applyVolume();
-    video.playbackRate = settings.speed || 1;
+    video.playbackRate = normalizeSpeed(settings.speed || 1);
     attachSource(current.playlist, item.obj, resumeAt).then(() => {
       startSaving();
       notify();
@@ -2305,7 +2528,7 @@
     resetMedia();
     setLoading(true);
     applyVolume();
-    video.playbackRate = settings.speed || 1;
+    video.playbackRate = normalizeSpeed(settings.speed || 1);
     attachSource(current.playlist, current.episodeObj, at).then(() => {
       startSaving();
       notify();
@@ -2440,8 +2663,9 @@
     applyEqualizer();
     applySubtitleStyle();
     applyVideoFit();
-    video.playbackRate = s.speed || 1;
-    setPill($('btn-speed'), (s.speed || 1) + 'x');
+    applyPlayerOpacity();
+    video.playbackRate = normalizeSpeed(s.speed || 1);
+    setPill($('btn-speed'), fmtSpeed(normalizeSpeed(s.speed || 1)));
     setIcon($('btn-full'), 'expand');
     toastEl.hidden = true;
   }
@@ -2464,6 +2688,7 @@
       applyEqualizer();
       applySubtitleStyle();
       applyVideoFit();
+      applyPlayerOpacity();
     },
     debug: () => ({
       current: current ? { id: current.meta.id, season: current.season, episode: current.episode } : null,
