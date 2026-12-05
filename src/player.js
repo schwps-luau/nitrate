@@ -285,6 +285,8 @@
     networkRetries = 0;
     player.hidden = false;
     document.body.style.overflow = 'hidden';
+    /* app.js stops the wallpaper animation while a video is on screen. */
+    window.dispatchEvent(new Event('lift:player-visibility'));
     /* Keep keyboard focus inside the player: otherwise Tab walks the page
        behind it and the back button looks dead. */
     if (!wasOpen) {
@@ -921,8 +923,15 @@
 
   function applyColorGrade() {
     const cg = colorGrade();
-    const neutral = cg.brightness === 1 && cg.contrast === 1 && cg.saturation === 1 && cg.hue === 0;
-    video.style.filter = neutral ? '' : 'brightness(' + cg.brightness + ') contrast(' + cg.contrast + ') saturate(' + cg.saturation + ') hue-rotate(' + cg.hue + 'deg)';
+    /* A filter on a full-screen video forces it off the fast composition path.
+       Grades that only nudge the image by a few percent are visually identical
+       to "off", so leave the element filter-free instead of paying for it every
+       frame. Real presets (cinema, noir, warm…) still apply. */
+    const nearNeutral = Math.abs(cg.brightness - 1) < .08 &&
+      Math.abs(cg.contrast - 1) < .08 &&
+      Math.abs(cg.saturation - 1) < .08 &&
+      Math.abs(cg.hue) < 3;
+    video.style.filter = nearNeutral ? '' : 'brightness(' + cg.brightness + ') contrast(' + cg.contrast + ') saturate(' + cg.saturation + ') hue-rotate(' + cg.hue + 'deg)';
   }
 
   function persistColorSoon(cg) {
@@ -1123,16 +1132,27 @@
       const s = Number(el.dataset.s) || 0;
       const e = Number(el.dataset.e) || s;
       const fill = e > s ? Math.max(0, Math.min(1, (at - s) / (e - s))) : (at >= s ? 1 : 0);
-      el.style.setProperty('--fill', fill.toFixed(3));
-      el.classList.toggle('singing', fill > 0.01 && fill < 0.995);
+      /* Update in 1% steps only. A style write and a paint for every word on
+         every frame is real work on top of a playing video, and the eye cannot
+         see the difference. */
+      const key = fill.toFixed(2);
+      if (el.dataset.fill === key) return;
+      el.dataset.fill = key;
+      el.style.setProperty('--fill', key);
+      const singing = fill > 0.01 && fill < 0.995;
+      if (el.classList.contains('singing') !== singing) el.classList.toggle('singing', singing);
     });
     return true;
   }
 
-  function subTick() {
+  let subPaintAt = 0;
+  function subTick(ts) {
     /* No need to repaint fills while paused — the frozen frame keeps the last
        computed values and the loop would just burn a frame every 16 ms. */
     if (!activeSubKey || player.hidden || video.paused || !subsBox) { subRaf = 0; return; }
+    /* 30 FPS is enough for a character-count fill and halves the style work. */
+    if (ts && subPaintAt && ts - subPaintAt < 30) { subRaf = requestAnimationFrame(subTick); return; }
+    subPaintAt = ts || 0;
     if (!paintSubFills()) { subRaf = 0; return; }
     subRaf = requestAnimationFrame(subTick);
   }
@@ -2205,6 +2225,7 @@
     clearTimeout(hideTimer);
     resetMedia();
     player.hidden = true;
+    window.dispatchEvent(new Event('lift:player-visibility'));
     player.classList.remove('idle');
     player.classList.remove('cursor-hidden');
     chromeHover = false;

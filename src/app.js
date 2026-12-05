@@ -3892,9 +3892,29 @@
   let bgOn = false;
   let bgDpr = 1;
 
+  function playerVisible() {
+    const el = document.getElementById('player');
+    return !!el && !el.hidden;
+  }
+
+  function panelVisible() {
+    const el = document.getElementById('player-panel');
+    return !!el && !el.hidden;
+  }
+
   function bgAllowed() {
     // Effects visible on all routes, not just home
-    // Player UI may cover but backdrop remains animated
+    return true;
+  }
+
+  /* While a video is on screen the full-screen effect must not animate. A full
+     canvas repaint on top of the (colour-graded) video kept the compositor busy
+     and produced visible frame drops, so the pattern is painted once and then
+     frozen. The settings panel keeps its live copy: it is small and the user is
+     not watching the film while it is open. */
+  function bgAnimating() {
+    if (document.visibilityState === 'hidden') return false;
+    if (playerVisible()) return panelVisible();
     return true;
   }
 
@@ -4157,10 +4177,13 @@
   }
 
   function bgTick(ts) {
-    if (!bgOn) { bgRaf = 0; return; }
+    if (!bgOn || !bgAnimating()) { bgRaf = 0; return; }
     /* Small surfaces do not need 60 FPS; the global canvas stays smooth
-       enough at 30 and the whole effect engine gets cheaper. */
-    if (bgLast && ts - bgLast < 32) {
+       enough at 30 and the whole effect engine gets cheaper. Over a playing
+       video only the small settings panel needs the pattern, so 20 FPS is
+       plenty and leaves the GPU to the film. */
+    const step = playerVisible() ? 50 : 32;
+    if (bgLast && ts - bgLast < step) {
       bgRaf = requestAnimationFrame(bgTick);
       return;
     }
@@ -4219,7 +4242,20 @@
     bgfx.classList.toggle('on', bgOn);
     if (panelBg && panelBg.parentElement) panelBg.parentElement.classList.toggle('bgfx-on', bgOn);
     applyExtraFxVisibility();
-    if (bgOn && !bgRaf) { bgLast = 0; bgRaf = requestAnimationFrame(bgTick); }
+    if (bgOn && !bgRaf) {
+      if (bgAnimating()) {
+        bgLast = 0;
+        bgRaf = requestAnimationFrame(bgTick);
+      } else {
+        /* Player opened: paint one static frame so the chrome keeps its look,
+           then leave the GPU alone for the video. */
+        bgLast = 0;
+        drawBgTo(bgctx, window.innerWidth, window.innerHeight);
+        sizeExtraSurfaces();
+        applyExtraFxVisibility();
+        repaintSurfaces();
+      }
+    }
     if (!bgOn) {
       bgctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
       if (panelCtx && panelBg && panelBg.clientWidth) panelCtx.clearRect(0, 0, panelBg.clientWidth, panelBg.clientHeight);
@@ -4233,6 +4269,8 @@
   /* The panel has no box while hidden, so player.js asks us to re-size when
      it opens and again whenever settings change. */
   window.addEventListener('lift:panel-bgfx', () => { sizeBg(); syncBgFx(); });
+  /* Opening/closing the player changes whether the wallpaper may animate. */
+  window.addEventListener('lift:player-visibility', () => { sizeBg(); syncBgFx(); });
 
   /* Local surfaces show the same screen-space pattern as the wall, so they must
      follow the page while it scrolls. The animation clock alone refreshes them
