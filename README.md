@@ -19,8 +19,8 @@ npm run dist
 
 Результат в `dist/`:
 
-- `Nitrate Setup 0.4.0.exe` — установщик (NSIS);
-- `Nitrate 0.4.0.exe` — portable-версия;
+- `Nitrate Setup 0.5.3.exe` — установщик (NSIS);
+- `Nitrate 0.5.3.exe` — portable-версия;
 - `win-unpacked/Nitrate.exe` — распакованная сборка.
 
 ### Если сборка падает на `winCodeSign`
@@ -36,6 +36,18 @@ $cache = "$env:LOCALAPPDATA\electron-builder\Cache\winCodeSign"
 $dest  = Join-Path $cache "winCodeSign-2.6.0"
 New-Item -ItemType Directory -Force $dest | Out-Null
 7za x "$cache\<любой>.7z" "-o$dest" "rcedit-x64.exe" "rcedit-ia32.exe" "windows-10\*" "windows-6\*" -y
+```
+
+### Релизы
+
+Готовые сборки публикуются в [GitHub Releases](https://github.com/schwps-luau/nitrate/releases):
+установщик `Nitrate Setup <версия>.exe` и portable `Nitrate <версия>.exe`. Исходники и `dist/`
+в репозиторий не попадают — установщики прикладываются к релизу.
+
+```powershell
+# после npm run dist и смены версии в package.json
+gh release create v0.5.3 "dist/Nitrate Setup 0.5.3.exe" "dist/Nitrate 0.5.3.exe" `
+  --title "Nitrate 0.5.3" --notes-file RELEASE_NOTES.md
 ```
 
 ## Возможности
