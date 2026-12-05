@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https:; font-src 'self' data:;" />
+  <title>Nitrate</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Lucide icon sprite (ISC), 24×24, stroke-based. -->
+  <svg id="sprite" aria-hidden="true" width="0" height="0" style="position:absolute">
+    <defs>
+      <symbol id="i-aperture" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m14.31 8 5.74 9.94"/><path d="M9.69 8h11.48"/><path d="m7.38 12 5.74-9.94"/><path d="M9.69 16 3.95 6.06"/><path d="M14.31 16H2.83"/><path d="m16.62 12-5.74 9.94"/></symbol>
+      <!-- Eclipse mark: dark disc, glowing rim, one planet on the orbit. -->
+      <symbol id="i-eclipse" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.2" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".32"/><path d="M18.77 14.46A7.2 7.2 0 0 1 5.23 14.46" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="17.35" cy="7.18" r="1.5" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></symbol>
+      <symbol id="i-film" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></symbol>
+      <symbol id="i-tv" viewBox="0 0 24 24"><rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></symbol>
+      <symbol id="i-clapper" viewBox="0 0 24 24"><path d="M20.2 6 3 11l-.9-2.4a2 2 0 0 1 1.3-2.5l13.5-4a2 2 0 0 1 2.5 1.3Z"/><path d="m6.2 5.3 3.1 3.9"/><path d="m12.4 3.4 3.1 4"/><path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></symbol>
+      <symbol id="i-rewind" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="i-forward" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+      <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-subtitles" viewBox="0 0 24 24"><rect width="18" height="14" x="3" y="5" rx="2" ry="2"/><path d="M7 15h4"/><path d="M15 15h2"/><path d="M7 11h2"/><path d="M13 11h4"/></symbol>
+      <symbol id="i-languages" viewBox="0 0 24 24"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></symbol>
+      <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+      <symbol id="i-win-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+      <symbol id="i-win-max" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+      <symbol id="i-win-restore" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    </defs>
+  </svg>
+
+  <canvas id="bgfx" aria-hidden="true"></canvas>
+
+  <header id="titlebar">
+    <div class="tb-brand">
+      <div class="tb-mark"><svg class="icon" aria-hidden="true"><use href="#i-eclipse"/></svg></div>
+      <span class="tb-name">Nitrate</span>
+    </div>
+    <div class="tb-drag"></div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="win-min" title="Свернуть" aria-label="Свернуть"><svg class="icon"><use href="#i-win-min"/></svg></button>
+      <button class="tb-btn" id="win-max" title="Развернуть" aria-label="Развернуть"><svg class="icon"><use href="#i-win-max"/></svg></button>
+      <button class="tb-btn close" id="win-close" title="Закрыть" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+  </header>
+
+  <div id="app">
+    <aside id="sidebar" class="fx-host" data-fx-surface>
+      <nav id="nav">
+        <div id="nav-pill" class="nav-pill" aria-hidden="true"></div>
+        <button class="nav-item" data-route="#/home"><span class="ico"><svg class="icon"><use href="#i-home"/></svg></span><span>Главная</span></button>
+        <button class="nav-item" data-route="#/catalog/films"><span class="ico"><svg class="icon"><use href="#i-film"/></svg></span><span>Фильмы</span></button>
+        <button class="nav-item" data-route="#/catalog/series"><span class="ico"><svg class="icon"><use href="#i-tv"/></svg></span><span>Сериалы</span></button>
+        <button class="nav-item" data-route="#/catalog/cartoons"><span class="ico"><svg class="icon"><use href="#i-clapper"/></svg></span><span>Мультфильмы</span></button>
+        <button class="nav-item" data-route="#/catalog/anime_films"><span class="ico"><svg class="icon"><use href="#i-star"/></svg></span><span>Аниме</span></button>
+        <button class="nav-item" data-route="#/catalog/tvshows"><span class="ico"><svg class="icon"><use href="#i-monitor"/></svg></span><span>ТВ-шоу</span></button>
+        <button class="nav-item" data-route="#/search"><span class="ico"><svg class="icon"><use href="#i-search"/></svg></span><span>Поиск</span></button>
+        <button class="nav-item" data-route="#/library"><span class="ico"><svg class="icon"><use href="#i-heart"/></svg></span><span>Моё</span></button>
+      </nav>
+      <div class="nav-bottom">
+        <button class="account-chip" id="nav-account" type="button" title="Войти в аккаунт">
+          <span class="account-avatar" id="nav-account-avatar"><svg class="icon xs" aria-hidden="true"><use href="#i-user"/></svg></span>
+          <span class="account-meta">
+            <span class="account-name" id="nav-account-name">Войти</span>
+            <span class="account-sub">синхронизация</span>
+          </span>
+        </button>
+        <button class="nav-item" data-route="#/settings"><span class="ico"><svg class="icon"><use href="#i-settings"/></svg></span><span>Настройки</span></button>
+      </div>
+    </aside>
+    <main id="view" tabindex="-1"></main>
+  </div>
+
+  <div id="player" tabindex="-1" hidden>
+    <video id="video" playsinline crossorigin="anonymous"></video>
+    <div id="player-shade" class="player-shade" aria-hidden="true"></div>
+    <div id="subs-layer" class="subs-layer" aria-hidden="true"><div id="subs-box" class="subs-box"></div></div>
+    <div id="player-loading" class="player-loading" hidden><div class="spinner"></div></div>
+    <div id="player-error" class="player-error" hidden>
+      <div class="player-error-title">Не удалось воспроизвести</div>
+      <div class="player-error-text"></div>
+      <div class="player-error-actions">
+        <button id="player-retry" class="btn primary">Повторить</button>
+        <button id="player-close-error" class="btn">Назад</button>
+      </div>
+    </div>
+    <div id="player-ui" class="player-ui">
+      <div class="player-top">
+        <button id="player-back" class="player-back" title="Назад (Esc)" aria-label="Назад">
+          <svg class="icon sm"><use href="#i-chevron-left"/></svg>
+        </button>
+        <div class="player-titles">
+          <div id="player-title" class="player-title"></div>
+          <div id="player-subtitle" class="player-subtitle"></div>
+        </div>
+      </div>
+      <div class="player-bottom">
+        <div class="player-dock fx-host" data-fx-surface>
+          <div class="seek-row">
+            <span id="time-current" class="time">0:00</span>
+            <div id="seek" class="seek" tabindex="0" role="slider" aria-label="Перемотка" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div class="seek-track"><div id="seek-buffer" class="seek-buffer"></div><div id="seek-played" class="seek-played"></div></div>
+              <div id="seek-thumb" class="seek-thumb"></div>
+            </div>
+            <span id="time-total" class="time">0:00</span>
+          </div>
+          <div class="controls">
+            <div class="ctrl-group">
+              <button id="btn-play" class="player-btn play" title="Play/Pause (Space)"><svg class="icon"><use href="#i-play"/></svg></button>
+              <button id="btn-prev" class="player-btn" title="Предыдущая серия"><svg class="icon"><use href="#i-prev"/></svg></button>
+              <button id="btn-next" class="player-btn" title="Следующая серия"><svg class="icon"><use href="#i-next"/></svg></button>
+              <span class="ctrl-sep"></span>
+              <button id="btn-back10" class="player-btn" title="-10 c"><svg class="icon"><use href="#i-rewind"/></svg></button>
+              <button id="btn-fwd10" class="player-btn" title="+10 c"><svg class="icon"><use href="#i-forward"/></svg></button>
+            </div>
+            <div class="ctrl-spacer"></div>
+            <div class="ctrl-group">
+              <div class="volume-wrap">
+                <button id="btn-mute" class="player-btn" title="Звук (M)"><svg class="icon"><use href="#i-volume"/></svg></button>
+                <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Громкость" />
+              </div>
+              <button id="btn-episodes" class="player-pill" title="Серии" hidden><svg class="icon sm"><use href="#i-list"/></svg><span>Серии</span></button>
+              <button id="btn-settings" class="player-btn" title="Настройки плеера"><svg class="icon"><use href="#i-settings"/></svg></button>
+              <button id="btn-full" class="player-btn" title="Полный экран (F)"><svg class="icon"><use href="#i-expand"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside id="player-panel" class="player-panel" hidden aria-label="Настройки плеера">
+        <canvas id="panel-bgfx" class="panel-bgfx" aria-hidden="true"></canvas>
+        <div class="panel-head">
+          <div class="panel-heading">
+            <span class="panel-eyebrow">Плеер</span>
+            <span id="panel-title" class="panel-title">Видео</span>
+          </div>
+          <button id="panel-close" class="player-btn" title="Закрыть (Esc)"><svg class="icon"><use href="#i-close"/></svg></button>
+        </div>
+        <div id="panel-tabs" class="panel-tabs" role="tablist"></div>
+        <div id="panel-body" class="panel-body"></div>
+      </aside>
+    </div>
+    <div id="toast" class="toast" hidden></div>
+  </div>
+
+  <canvas id="fx" aria-hidden="true"></canvas>
+
+  <script src="lib/hls.min.js"></script>
+  <script src="lib/dash.all.min.js"></script>
+  <script src="player.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

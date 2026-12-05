@@ -1,0 +1,604 @@
+'use strict';
+
+const { app, BrowserWindow, ipcMain, net, session, shell, Menu, screen } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const http = require('node:http');
+const nodeNet = require('node:net');
+const dns = require('node:dns');
+
+const DEFAULT_BASE = 'https://api.faphz.com';
+const KNOWN_BASES = [
+  'https://api.faphz.com',
+  'https://veve.ws'
+];
+const UA = 'Nitrate/0.4.0 (Windows; desktop)';
+/* Official Lift account + progress API, as used by the liftw.ws web player.
+   NITRATE_OFFICIAL_BASE lets a local mock stand in for tests. */
+const OFFICIAL_BASE = (process.env.NITRATE_OFFICIAL_BASE || 'https://api.liftw.ws').replace(/\/+$/, '');
+
+app.setName('Nitrate');
+if (process.platform === 'win32') app.setAppUserModelId('io.nitrate.desktop');
+
+/* Developer escape hatches: keep automated runs away from real user data. */
+if (process.env.SEANS_USER_DATA) app.setPath('userData', process.env.SEANS_USER_DATA);
+const HIDDEN_WINDOW = process.env.SEANS_WINDOW === 'hidden';
+const GHOST_WINDOW = process.env.SEANS_WINDOW === 'ghost';
+
+let baseUrl = null;
+let baseCheckedAt = 0;
+let win = null;
+
+/* ------------------------------------------------------------------ state */
+
+function stateFile() {
+  return path.join(app.getPath('userData'), 'state.json');
+}
+
+/* Older builds stored everything under %APPDATA%\Lift and %APPDATA%\Seans. */
+function migrateState() {
+  const target = stateFile();
+  if (fs.existsSync(target)) return;
+  const candidates = ['Seans', 'Lift'].map((name) => path.join(app.getPath('appData'), name, 'state.json'));
+  for (const legacy of candidates) {
+    try {
+      if (fs.existsSync(legacy)) {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.copyFileSync(legacy, target);
+        return;
+      }
+    } catch {
+      /* try the next legacy location */
+    }
+  }
+}
+
+function readState() {
+  try {
+    return JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeState(next) {
+  const file = stateFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+  return next;
+}
+
+/* -------------------------------------------------------------------- api */
+
+async function fetchJson(url, options = {}) {
+  const res = await net.fetch(url, {
+    method: options.method || 'GET',
+    headers: {
+      'User-Agent': UA,
+      Accept: 'application/json',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers || {})
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: options.signal
+  });
+  const text = await res.text();
+  let data = text;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* keep text */
+  }
+  return { status: res.status, ok: res.ok, data };
+}
+
+function normalizeBase(value) {
+  if (!value || typeof value !== 'string') return null;
+  let v = value.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+  try {
+    const u = new URL(v);
+    if (!u.pathname || u.pathname === '/') return u.origin;
+    return u.origin + u.pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/* Media hosts can stop answering without an error; probe them with a hard
+   timeout so the player can pick a working mirror before loading. */
+async function probeStream(url) {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await net.fetch(url, {
+      method: 'GET',
+      headers: { 'User-Agent': UA, Accept: '*/*' },
+      signal: controller.signal
+    });
+    try { if (res.body) await res.body.cancel(); } catch {}
+    return { url, ok: res.ok || res.status === 206, status: res.status, ms: Date.now() - started };
+  } catch (error) {
+    return { url, ok: false, status: 0, error: String((error && error.message) || error), ms: Date.now() - started };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ------------------------------------------------------------- media proxy */
+/* Some CDN hosts publish several A records and one of them can be dead.
+   Chromium may then wait on the dead address for a long time, while a direct
+   TCP race would already be using a working one. A tiny local CONNECT proxy
+   resolves each host itself and opens the tunnel to whichever address answers
+   first, so playback does not depend on Chromium's address choice. */
+
+const DNS_TTL = 5 * 60 * 1000;
+const dnsCache = new Map();
+
+async function addressesFor(host) {
+  const now = Date.now();
+  const cached = dnsCache.get(host);
+  if (cached && now - cached.at < DNS_TTL) return cached.ips;
+  let ips = [];
+  try {
+    ips = await dns.promises.resolve4(host);
+  } catch {
+    try {
+      const all = await dns.promises.lookup(host, { all: true });
+      ips = all.map((entry) => entry.address);
+    } catch {
+      ips = [];
+    }
+  }
+  /* Never cache an empty answer: a temporary DNS failure would otherwise
+     disable the host for the whole TTL. */
+  if (ips.length) dnsCache.set(host, { ips, at: now });
+  return ips;
+}
+
+/* A rotated or dead address must not survive in the cache, otherwise the
+   proxy keeps dialling it until the app restarts. */
+function forgetHost(host) {
+  dnsCache.delete(host);
+}
+
+function connectAny(ips, port) {
+  return new Promise((resolve, reject) => {
+    const list = ips.filter(Boolean);
+    if (!list.length) return reject(new Error('no address'));
+    let pending = list.length;
+    let settled = false;
+    list.forEach((ip) => {
+      const socket = nodeNet.connect({ host: ip, port });
+      let dead = false;
+      const fail = () => {
+        if (dead) return;
+        dead = true;
+        socket.destroy();
+        pending -= 1;
+        if (!settled && pending === 0) {
+          settled = true;
+          reject(new Error('all addresses failed'));
+        }
+      };
+      socket.setTimeout(1500, fail);
+      socket.once('connect', () => {
+        if (settled || dead) { socket.destroy(); return; }
+        settled = true;
+        dead = true;
+        socket.setTimeout(0);
+        resolve(socket);
+      });
+      socket.once('error', fail);
+    });
+  });
+}
+
+function startProxy() {
+  const server = http.createServer((req, res) => {
+    let target;
+    try { target = new URL(req.url); } catch { res.writeHead(400); res.end(); return; }
+    const port = Number(target.port) || 80;
+    addressesFor(target.hostname)
+      .then((ips) => connectAny(ips, port))
+      .then((upstream) => {
+        const headers = { ...req.headers, host: target.host };
+        const head = req.method + ' ' + (target.pathname + target.search) + ' HTTP/1.1\r\n' +
+          Object.entries(headers).map(([key, value]) => key + ': ' + value).join('\r\n') + '\r\n\r\n';
+        upstream.write(head);
+        req.pipe(upstream);
+        upstream.pipe(res);
+        upstream.on('error', () => res.destroy());
+        req.on('error', () => upstream.destroy());
+      })
+      .catch(() => { forgetHost(target.hostname); res.writeHead(502); res.end(); });
+  });
+
+  server.on('connect', (req, client, head) => {
+    const raw = String(req.url || '');
+    let host = raw;
+    let port = 443;
+    const v6 = raw.match(/^\[([^\]]+)\]:(\d+)$/);
+    if (v6) {
+      host = v6[1];
+      port = Number(v6[2]) || 443;
+    } else {
+      const at = raw.lastIndexOf(':');
+      if (at > 0) {
+        host = raw.slice(0, at);
+        port = Number(raw.slice(at + 1)) || 443;
+      }
+    }
+    if (!host) { client.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return; }
+    addressesFor(host)
+      .then((ips) => connectAny(ips, port))
+      .then((upstream) => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head && head.length) upstream.write(head);
+        client.pipe(upstream);
+        upstream.pipe(client);
+        upstream.on('error', () => client.destroy());
+        client.on('error', () => upstream.destroy());
+      })
+      .catch(() => { forgetHost(host); client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+  });
+}
+
+async function installProxy() {
+  try {
+    const port = await startProxy();
+    await session.defaultSession.setProxy({
+      mode: 'fixed_servers',
+      proxyRules: 'http=127.0.0.1:' + port + ';https=127.0.0.1:' + port
+    });
+  } catch {
+    /* fall back to a direct connection */
+  }
+}
+
+async function probeBase(base) {
+  try {
+    const r = await fetchJson(base + '/genre');
+    if (r.status === 200 && Array.isArray(r.data)) return true;
+    if (r.status === 200) return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+async function resolveBase(force = false) {
+  const state = readState();
+  const preferred = normalizeBase(state.settings && state.settings.apiBase);
+  const candidates = [];
+  if (preferred) candidates.push(preferred);
+  if (baseUrl && !force) candidates.unshift(baseUrl);
+  for (const b of KNOWN_BASES) if (!candidates.includes(b)) candidates.push(b);
+
+  if (!force && baseUrl && Date.now() - baseCheckedAt < 10 * 60 * 1000) return baseUrl;
+
+  for (const candidate of candidates) {
+    if (await probeBase(candidate)) {
+      baseUrl = candidate;
+      baseCheckedAt = Date.now();
+      return baseUrl;
+    }
+  }
+  baseUrl = preferred || DEFAULT_BASE;
+  baseCheckedAt = Date.now();
+  return baseUrl;
+}
+
+/* ------------------------------------------------------------------- app */
+
+/* The window remembers where and how big it was. Without this every launch
+   snapped back to the same default rectangle. */
+function windowStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function readWindowState() {
+  try {
+    const data = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    if (!data || !Number.isFinite(data.width) || !Number.isFinite(data.height)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/* Keep the saved rectangle usable when a monitor was unplugged or the layout
+   changed: clamp to the work area, and drop the position if it is off-screen. */
+function fitToDisplays(state) {
+  const width = Math.max(1024, Math.round(state.width));
+  const height = Math.max(640, Math.round(state.height));
+  const rect = { x: Math.round(state.x ?? 0), y: Math.round(state.y ?? 0), width, height };
+  const area = screen.getDisplayMatching(rect).workArea;
+  const visible = rect.x < area.x + area.width - 80 && rect.x + width > area.x + 80 &&
+    rect.y < area.y + area.height - 80 && rect.y + height > area.y + 40;
+  return {
+    width: Math.min(width, area.width),
+    height: Math.min(height, area.height),
+    ...(visible ? { x: rect.x, y: rect.y } : {}),
+    maximized: !!state.maximized,
+    fullscreen: !!state.fullscreen
+  };
+}
+
+let windowStateTimer = null;
+
+function saveWindowState() {
+  if (!win || win.isDestroyed()) return;
+  if (GHOST_WINDOW || HIDDEN_WINDOW) return;
+  const b = win.getNormalBounds();
+  const data = {
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    maximized: win.isMaximized(),
+    fullscreen: win.isFullScreen()
+  };
+  try {
+    fs.writeFileSync(windowStatePath(), JSON.stringify(data));
+  } catch {
+    /* a read-only profile just means the size is not remembered */
+  }
+}
+
+function scheduleWindowStateSave() {
+  clearTimeout(windowStateTimer);
+  windowStateTimer = setTimeout(saveWindowState, 400);
+}
+
+function createWindow() {
+  const savedState = readWindowState();
+  const { maximized, fullscreen, ...size } = savedState ? fitToDisplays(savedState) : { width: 1440, height: 900 };
+  win = new BrowserWindow({
+    ...size,
+    minWidth: 1024,
+    minHeight: 640,
+    backgroundColor: '#0a0b0d',
+    show: false,
+    frame: false,
+    autoHideMenuBar: true,
+    title: 'Nitrate',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false
+    }
+  });
+
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+  win.once('ready-to-show', () => {
+    if (HIDDEN_WINDOW) return;
+    if (GHOST_WINDOW) {
+      win.setSkipTaskbar(true);
+      win.setOpacity(0);
+      win.showInactive();
+      return;
+    }
+    if (fullscreen) win.setFullScreen(true);
+    else if (maximized) win.maximize();
+    win.show();
+  });
+
+  win.on('resize', scheduleWindowStateSave);
+  win.on('move', scheduleWindowStateSave);
+  win.on('maximize', scheduleWindowStateSave);
+  win.on('unmaximize', scheduleWindowStateSave);
+  win.on('enter-full-screen', scheduleWindowStateSave);
+  win.on('leave-full-screen', scheduleWindowStateSave);
+  win.on('close', saveWindowState);
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F11') {
+      win.setFullScreen(!win.isFullScreen());
+      event.preventDefault();
+    }
+  });
+
+  /* Electron fires enter/leave-full-screen before isFullScreen() flips, so the
+     payload has to be built once the transition settles. */
+  let windowStateSendTimer = null;
+  const sendWindowState = () => {
+    if (!win || win.isDestroyed()) return;
+    clearTimeout(windowStateSendTimer);
+    windowStateSendTimer = setTimeout(() => {
+      if (!win || win.isDestroyed()) return;
+      win.webContents.send('window:state', {
+        maximized: win.isMaximized(),
+        fullscreen: win.isFullScreen()
+      });
+    }, 80);
+  };
+  win.on('maximize', sendWindowState);
+  win.on('unmaximize', sendWindowState);
+  win.on('resize', sendWindowState);
+  win.on('enter-full-screen', sendWindowState);
+  win.on('leave-full-screen', sendWindowState);
+  win.webContents.on('did-finish-load', sendWindowState);
+}
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  migrateState();
+  await installProxy();
+
+  // Media CDNs answer with permissive CORS, but make sure nothing blocks playback.
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const headers = details.responseHeaders || {};
+    const hasAcao = Object.keys(headers).some((k) => k.toLowerCase() === 'access-control-allow-origin');
+    if (!hasAcao) headers['Access-Control-Allow-Origin'] = ['*'];
+    callback({ responseHeaders: headers });
+  });
+
+  ipcMain.handle('api:request', async (_event, payload) => {
+    const { path: apiPath = '/', method = 'GET', body = null, base = null } = payload || {};
+    const started = Date.now();
+    let target = normalizeBase(base) || (await resolveBase());
+    const url = target + (apiPath.startsWith('/') ? apiPath : '/' + apiPath);
+    try {
+      let result = await fetchJson(url, { method, body });
+      if (result.status >= 500 && !base) {
+        target = await resolveBase(true);
+        result = await fetchJson(target + (apiPath.startsWith('/') ? apiPath : '/' + apiPath), { method, body });
+      }
+      return { ...result, base: target, ms: Date.now() - started };
+    } catch (error) {
+      if (!base) {
+        try {
+          target = await resolveBase(true);
+          const result = await fetchJson(target + (apiPath.startsWith('/') ? apiPath : '/' + apiPath), { method, body });
+          return { ...result, base: target, ms: Date.now() - started };
+        } catch (error2) {
+          return { ok: false, status: 0, data: null, error: String(error2), base: target };
+        }
+      }
+      return { ok: false, status: 0, data: null, error: String(error), base: target };
+    }
+  });
+
+  ipcMain.handle('api:base', async () => resolveBase());
+
+  /* Official Lift account API (the same one the web player uses). Requests go
+     through the main process so neither CORS nor the renderer CSP can block
+     them, and the bearer token never leaves the app. */
+  ipcMain.handle('official:request', async (_event, payload) => {
+    const { path: apiPath = '/', method = 'GET', body = null, token = '' } = payload || {};
+    const url = OFFICIAL_BASE + (apiPath.startsWith('/') ? apiPath : '/' + apiPath);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const headers = token ? { Authorization: 'Bearer ' + token } : {};
+      const result = await fetchJson(url, { method, body, headers, signal: controller.signal });
+      return result;
+    } catch (error) {
+      return { ok: false, status: 0, data: null, error: String((error && error.message) || error) };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  ipcMain.handle('stream:probe', async (_event, urls) => {
+    const list = Array.isArray(urls)
+      ? urls.filter((u) => typeof u === 'string' && /^https?:/i.test(u)).slice(0, 6)
+      : [];
+    if (!list.length) return [];
+    /* Resolve with the first host that answers, so a dead mirror cannot delay
+       playback until its own timeout expires. */
+    return new Promise((resolve) => {
+      const results = [];
+      let pending = list.length;
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      list.forEach((url, i) => {
+        probeStream(url).then((r) => {
+          results[i] = r;
+          if (r.ok) finish(results.filter(Boolean));
+        }).catch(() => {}).finally(() => {
+          pending -= 1;
+          if (pending === 0) finish(results.filter(Boolean));
+        });
+      });
+    });
+  });
+
+  ipcMain.handle('api:setBase', async (_event, value) => {
+    const normalized = normalizeBase(value);
+    if (normalized) {
+      baseUrl = normalized;
+      baseCheckedAt = Date.now();
+      const ok = await probeBase(normalized);
+      return { ok, base: normalized };
+    }
+    baseUrl = null;
+    baseCheckedAt = 0;
+    return { ok: true, base: await resolveBase(true) };
+  });
+
+  ipcMain.handle('store:get', () => readState());
+
+  ipcMain.handle('store:set', (_event, next) => writeState(next || {}));
+
+  /* Synchronous write used by the renderer's beforeunload handler. */
+  ipcMain.on('store:set-sync', (event, next) => {
+    try {
+      writeState(next || {});
+      event.returnValue = true;
+    } catch {
+      event.returnValue = false;
+    }
+  });
+
+  ipcMain.handle('store:patch', (_event, patch) => {
+    const current = readState();
+    const merged = { ...current, ...(patch || {}) };
+    return writeState(merged);
+  });
+
+  ipcMain.handle('open:external', async (_event, url) => {
+    if (typeof url === 'string' && /^https?:/i.test(url)) {
+      await shell.openExternal(url);
+      return true;
+    }
+    return false;
+  });
+
+  ipcMain.handle('app:info', () => ({
+    name: app.getName(),
+    version: app.getVersion(),
+    platform: process.platform,
+    electron: process.versions.electron
+  }));
+
+  ipcMain.on('window:control', (event, action) => {
+    const target = BrowserWindow.fromWebContents(event.sender) || win;
+    if (!target) return;
+    if (action === 'minimize') target.minimize();
+    else if (action === 'maximize') {
+      if (target.isMaximized()) target.unmaximize();
+      else target.maximize();
+    } else if (action === 'close') target.close();
+  });
+
+  ipcMain.handle('dev:screenshot', async (_event, filePath) => {
+    if (!win || typeof filePath !== 'string' || !filePath) return null;
+    const image = await win.webContents.capturePage();
+    fs.writeFileSync(filePath, image.toPNG());
+    return filePath;
+  });
+
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

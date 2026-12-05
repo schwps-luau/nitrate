@@ -1,0 +1,42 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('lift', {
+  api: (path, options = {}) =>
+    ipcRenderer.invoke('api:request', {
+      path,
+      method: options.method || 'GET',
+      body: options.body ?? null,
+      base: options.base || null
+    }),
+  base: () => ipcRenderer.invoke('api:base'),
+  setBase: (value) => ipcRenderer.invoke('api:setBase', value),
+  official: (path, options = {}) =>
+    ipcRenderer.invoke('official:request', {
+      path,
+      method: options.method || 'GET',
+      body: options.body ?? null,
+      token: options.token || ''
+    }),
+  probeStreams: (urls) => ipcRenderer.invoke('stream:probe', urls),
+  store: {
+    get: () => ipcRenderer.invoke('store:get'),
+    set: (state) => ipcRenderer.invoke('store:set', state),
+    setSync: (state) => ipcRenderer.sendSync('store:set-sync', state),
+    patch: (patch) => ipcRenderer.invoke('store:patch', patch)
+  },
+  openExternal: (url) => ipcRenderer.invoke('open:external', url),
+  screenshot: (filePath) => ipcRenderer.invoke('dev:screenshot', filePath),
+  info: () => ipcRenderer.invoke('app:info'),
+  win: {
+    minimize: () => ipcRenderer.send('window:control', 'minimize'),
+    toggleMaximize: () => ipcRenderer.send('window:control', 'maximize'),
+    close: () => ipcRenderer.send('window:control', 'close'),
+    onState: (cb) => {
+      const handler = (_event, state) => cb(state);
+      ipcRenderer.on('window:state', handler);
+      return () => ipcRenderer.removeListener('window:state', handler);
+    }
+  }
+});

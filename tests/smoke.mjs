@@ -1,0 +1,691 @@
+/* Self-contained smoke check for the packaged Nitrate build.
+   No extra npm dependencies: drives the app over the DevTools protocol.
+   Run: npm test   (build the app first with npm run dist)
+   Optional env: NITRATE_EXE, CDP_PORT */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const EXE = process.env.NITRATE_EXE || path.join(ROOT, 'dist', 'win-unpacked', 'Nitrate.exe');
+const PORT = Number(process.env.CDP_PORT || 9445);
+const ENDPOINT = `http://127.0.0.1:${PORT}/json`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+if (!fs.existsSync(EXE)) {
+  console.error(`Сборка не найдена: ${EXE}\nСначала выполните npm run dist`);
+  process.exit(2);
+}
+
+const child = spawn(EXE, [`--remote-debugging-port=${PORT}`], { stdio: 'ignore' });
+let ws;
+const cleanup = () => {
+  try { ws && ws.close(); } catch {}
+  try { child.kill(); } catch {}
+};
+
+async function waitForCdp() {
+  for (let i = 0; i < 80; i++) {
+    try {
+      const list = await (await fetch(ENDPOINT)).json();
+      const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (page) return page;
+    } catch {}
+    await sleep(250);
+  }
+  throw new Error('CDP-эндпоинт не появился за 20 с');
+}
+
+const page = await waitForCdp();
+ws = new WebSocket(page.webSocketDebuggerUrl);
+let id = 0;
+const pending = new Map();
+ws.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.id && pending.has(msg.id)) {
+    pending.get(msg.id)(msg);
+    pending.delete(msg.id);
+  }
+};
+await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+const send = (method, params = {}) => new Promise((res) => {
+  const mid = ++id;
+  pending.set(mid, res);
+  ws.send(JSON.stringify({ id: mid, method, params }));
+});
+const ev = async (expression) => {
+  const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails) {
+    const d = r.result.exceptionDetails;
+    throw new Error(d.exception?.description || d.text || 'исключение в странице');
+  }
+  return r.result?.result?.value;
+};
+
+const results = [];
+const check = async (name, fn) => {
+  try {
+    const detail = await fn();
+    results.push({ name, ok: true, detail });
+    console.log(`  PASS  ${name}${detail ? ' — ' + detail : ''}`);
+  } catch (e) {
+    results.push({ name, ok: false, detail: e.message });
+    console.log(`  FAIL  ${name} — ${e.message}`);
+  }
+};
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+console.log(`Nitrate smoke: ${EXE}`);
+
+// The renderer boots asynchronously — wait until the store is exposed.
+let original = null;
+for (let i = 0; i < 80; i++) {
+  try { original = await ev(`JSON.stringify(window.LiftStore.settings())`); break; } catch { await sleep(250); }
+}
+if (!original) {
+  console.error('Приложение не инициализировалось за 20 с');
+  cleanup();
+  process.exit(2);
+}
+
+await check('запуск и главный экран', async () => {
+  await ev(`location.hash = '#/home'`);
+  await sleep(900);
+  const r = await ev(`({ ok: !!window.LiftStore && !!document.getElementById('app'), hash: location.hash })`);
+  assert(r.ok, 'приложение не инициализировалось');
+  return `hash=${r.hash}`;
+});
+
+await check('install error trap', async () => {
+  await ev(`(() => { window.__smokeErrors = []; window.addEventListener('error', e => window.__smokeErrors.push(String(e.message))); return true })()`);
+});
+
+await check('настройки открываются из меню', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/home';
+    await new Promise(r => setTimeout(r, 350));
+    const btn = [...document.querySelectorAll('#sidebar .nav-item[data-route]')]
+      .find((b) => b.dataset.route === '#/settings');
+    if (!btn) return { error: 'нет кнопки настроек' };
+    btn.click();
+    /* Poll instead of a fixed wait: on a cold start the page must still open
+       promptly, but the assertion is about opening at all. */
+    let waited = 0;
+    while (waited < 3000 && !document.querySelector('.settings')) {
+      await new Promise(r => setTimeout(r, 50));
+      waited += 50;
+    }
+    return { error: null, hash: location.hash, settings: !!document.querySelector('.settings'), waited };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.hash === '#/settings' || r.hash.startsWith('#/settings?'), `hash = ${r.hash}`);
+  assert(r.settings, 'страница настроек не появилась');
+  return `${r.hash} за ${r.waited} мс`;
+});
+
+await check('темы не влияют на фон', async () => {
+  const rows = await ev(`(async () => {
+    const out = [];
+    for (const t of ['contrast','graphite','warm','cool']) {
+      window.LiftStore.patchSettings({ theme: t });
+      await new Promise(r => setTimeout(r, 80));
+      out.push({ t, attr: document.documentElement.getAttribute('data-theme'),
+                 bg: getComputedStyle(document.body).backgroundColor });
+    }
+    return out;
+  })()`);
+  for (const r of rows) {
+    assert(r.attr === r.t, `тема ${r.t} не применилась`);
+    assert(!!r.bg && r.bg !== 'rgba(0, 0, 0, 0)', `фон для ${r.t} пустой`);
+  }
+  return rows.map((r) => `${r.t}:${r.bg}`).join(' ');
+});
+
+await check('все эффекты рисуются в контрастной теме', async () => {
+  const rows = await ev(`(async () => {
+    window.LiftStore.patchSettings({ theme:'contrast', bgIntensity:100 });
+    const c = document.getElementById('bgfx');
+    const out = [];
+    for (const mode of ['triangles','grid','dots','waves','stars','aurora','orbits','scan','none']) {
+      window.LiftStore.patchSettings({ bgEffect: mode });
+      await new Promise(r => setTimeout(r, 220));
+      let painted = 0;
+      if (mode !== 'none') {
+        const d = c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+        for (let i=3;i<d.length;i+=4) if (d[i]>0) painted++;
+      }
+      out.push({ mode, on: c.classList.contains('on'), painted });
+    }
+    return out;
+  })()`);
+  for (const r of rows) {
+    if (r.mode === 'none') assert(!r.on, 'эффект не выключился');
+    else {
+      assert(r.on, `${r.mode}: канва не активна`);
+      assert(r.painted > 1000, `${r.mode}: почти нет нарисованных пикселей (${r.painted})`);
+    }
+  }
+  return rows.map((r) => `${r.mode}=${r.painted}`).join(' ');
+});
+
+await check('фон синхронизирован с поверхностью', async () => {
+  const r = await ev(`(async () => {
+    /* Home data can be slow or throttled, so the surface is placed by the test
+       itself: it exercises the same [data-fx-surface] pipeline the hero uses. */
+    const host = document.createElement('div');
+    host.className = 'fx-host';
+    host.setAttribute('data-fx-surface', '');
+    host.style.cssText = 'position:fixed;left:160px;top:200px;width:320px;height:180px;z-index:0;pointer-events:none';
+    document.body.appendChild(host);
+    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    for (let i = 0; i < 40 && !(host.querySelector('.fx-surface') && host.querySelector('.fx-surface').width); i++) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    await new Promise(r => setTimeout(r, 480));
+    /* Force one synchronous blit so both canvases are read from the same frame. */
+    document.getElementById('view').dispatchEvent(new Event('scroll'));
+    const surf = host.querySelector('.fx-surface');
+    const bg = document.getElementById('bgfx');
+    if (!surf || !surf.width || !bg.width) { host.remove(); return { error: 'нет поверхности' }; }
+    const rect = host.getBoundingClientRect();
+    const dpr = bg.width / window.innerWidth;
+    const w = Math.min(160, surf.width, bg.width);
+    const h = Math.min(100, surf.height, bg.height);
+    const x0 = Math.round(rect.left * dpr);
+    const y0 = Math.round(rect.top * dpr);
+    const src = bg.getContext('2d').getImageData(x0, y0, w, h).data;
+    const dst = surf.getContext('2d').getImageData(0, 0, w, h).data;
+    let painted = 0;
+    let diff = 0;
+    for (let i = 0; i < src.length; i += 4) {
+      if (src[i + 3] > 0) painted++;
+      diff += Math.abs(src[i] - dst[i]) + Math.abs(src[i + 3] - dst[i + 3]);
+    }
+    const on = host.classList.contains('fx-on');
+    host.remove();
+    return { error: null, on, painted, diff, w, h };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.on, 'поверхность не активна');
+  assert(r.painted > 0, 'в области поверхности нет эффекта');
+  assert(r.diff <= r.w * r.h * 4, `пиксели расходятся: ${JSON.stringify(r)}`);
+  return `${r.w}×${r.h}, ${r.painted} px, Δ${r.diff}`;
+});
+
+await check('эффект накладывается на карточки настроек', async () => {
+  const rows = await ev(`(async () => {
+    location.hash = '#/settings?cards=1';
+    for (let i = 0; i < 60 && !document.querySelector('.setting-card'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    for (let i = 0; i < 40 && !document.querySelector('.setting-card .fx-surface'); i++) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    await new Promise(r => setTimeout(r, 450));
+    return [...document.querySelectorAll('.setting-card')].map((card) => {
+      const c = card.querySelector('.fx-surface');
+      const top = Math.round(card.getBoundingClientRect().top);
+      if (!c || !c.width || !c.height) return { canvas: false, on: card.classList.contains('fx-on'), painted: 0, top };
+      const d = c.getContext('2d').getImageData(0, 0, Math.min(90, c.width), Math.min(60, c.height)).data;
+      let painted = 0;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) painted++;
+      return { canvas: true, on: card.classList.contains('fx-on'), painted, top };
+    });
+  })()`);
+  assert(rows.length >= 6, `карточек настроек: ${rows.length}`);
+  assert(rows.every((r) => r.canvas && r.on), 'не на всех карточках есть активная поверхность');
+  assert(rows.some((r) => r.top < 900 && r.painted > 20), 'на видимых карточках нет нарисованного эффекта');
+  return `${rows.length} карточек, ${rows.filter((r) => r.painted > 0).length} с эффектом`;
+});
+
+await check('сайдбар получает эффект', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/home';
+    await new Promise(r => setTimeout(r, 600));
+    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    for (let i = 0; i < 40 && !document.querySelector('#sidebar > .fx-surface'); i++) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    await new Promise(r => setTimeout(r, 450));
+    /* Force one synchronous blit so both canvases are read from the same frame;
+       otherwise the 30 FPS clock can advance between the two reads. */
+    document.getElementById('view').dispatchEvent(new Event('scroll'));
+    const side = document.getElementById('sidebar');
+    const cv = side && side.querySelector(':scope > .fx-surface');
+    if (!cv || !cv.width) return { error: 'нет поверхности сайдбара' };
+    const bg = document.getElementById('bgfx');
+    const dpr = bg.width / window.innerWidth;
+    const cr = cv.getBoundingClientRect();
+    const w = Math.min(90, cv.width, bg.width);
+    const h = Math.min(60, cv.height, bg.height);
+    const src = bg.getContext('2d').getImageData(Math.round(cr.left * dpr), Math.round(cr.top * dpr), w, h).data;
+    const dst = cv.getContext('2d').getImageData(0, 0, w, h).data;
+    let painted = 0;
+    let diff = 0;
+    for (let i = 0; i < src.length; i += 4) {
+      if (src[i + 3] > 0) painted++;
+      diff += Math.abs(src[i] - dst[i]) + Math.abs(src[i + 3] - dst[i + 3]);
+    }
+    return { error: null, on: side.classList.contains('fx-on'), painted, diff, w, h };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.on, 'сайдбар не активен');
+  assert(r.painted > 20, 'на сайдбаре нет эффекта');
+  assert(r.diff <= r.w * r.h * 4, `сайдбар расходится с фоном: ${JSON.stringify(r)}`);
+  return `${r.w}×${r.h}, ${r.painted} px, Δ${r.diff}`;
+});
+
+await check('загрузочные блоки пропускают эффект', async () => {
+  const r = await ev(`(async () => {
+    const sk = document.createElement('div');
+    sk.className = 'skeleton';
+    sk.style.cssText = 'position:fixed;left:320px;top:320px;width:200px;height:100px;z-index:0';
+    document.body.appendChild(sk);
+    await new Promise(r => setTimeout(r, 80));
+    const img = getComputedStyle(sk).backgroundImage;
+    sk.remove();
+    const alpha = parseFloat((img.split('/')[1] || '1').trim()) || 1;
+    return { img, alpha };
+  })()`);
+  assert(r.alpha < 1, `фон скелетона непрозрачный: ${r.img}`);
+  return `прозрачность ${r.alpha}`;
+});
+
+await check('эффект не отстаёт при прокрутке', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/settings?scrollfx=1';
+    for (let i = 0; i < 60 && !document.querySelector('.setting-card .fx-surface'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    await new Promise(r => setTimeout(r, 500));
+    const view = document.getElementById('view');
+    const bg = document.getElementById('bgfx');
+    const sample = () => {
+      const card = [...document.querySelectorAll('.setting-card')].find((c) => {
+        const cv = c.querySelector('.fx-surface');
+        const b = c.getBoundingClientRect();
+        return cv && cv.width && b.top > 140 && b.bottom < window.innerHeight - 140;
+      });
+      if (!card) return { error: 'нет видимой карточки', scroll: Math.round(view.scrollTop) };
+      const cv = card.querySelector('.fx-surface');
+      const cr = cv.getBoundingClientRect();
+      const dpr = bg.width / window.innerWidth;
+      const w = Math.min(80, cv.width, bg.width);
+      const h = Math.min(50, cv.height, bg.height);
+      const src = bg.getContext('2d').getImageData(Math.round(cr.left * dpr), Math.round(cr.top * dpr), w, h).data;
+      const dst = cv.getContext('2d').getImageData(0, 0, w, h).data;
+      let diff = 0;
+      for (let i = 0; i < src.length; i += 4) diff += Math.abs(src[i] - dst[i]) + Math.abs(src[i + 3] - dst[i + 3]);
+      return { error: null, diff, w, h, scroll: Math.round(view.scrollTop) };
+    };
+    const before = sample();
+    view.scrollTop = Math.min(view.scrollHeight - view.clientHeight, view.scrollTop + 240);
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const after = sample();
+    view.scrollTop = 0;
+    await new Promise((res) => requestAnimationFrame(res));
+    return { before, after };
+  })()`);
+  assert(!r.before.error && !r.after.error, r.before.error || r.after.error || '');
+  assert(r.after.scroll > r.before.scroll, 'страница не прокрутилась');
+  assert(r.after.diff <= r.after.w * r.after.h, `эффект отстал от прокрутки: ${JSON.stringify(r)}`);
+  return `Δ${r.after.diff} после прокрутки на ${r.after.scroll - r.before.scroll}px`;
+});
+
+await check('селекторы открывают собственное меню', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/catalog/films';
+    for (let i = 0; i < 40 && !document.querySelector('.filters .dd'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    const dd = document.querySelector('.filters .dd');
+    if (!dd) return { error: 'нет кастомного селектора' };
+    const btn = dd.querySelector('.dd-btn');
+    btn.click();
+    await new Promise(r => setTimeout(r, 80));
+    const open = dd.classList.contains('open') && !dd.querySelector('.dd-menu').hidden;
+    const opt = dd.querySelectorAll('.dd-opt')[1];
+    const valueBefore = dd.querySelector('input').value;
+    if (opt) opt.click();
+    await new Promise(r => setTimeout(r, 80));
+    return {
+      error: null,
+      open,
+      closed: !dd.classList.contains('open'),
+      changed: dd.querySelector('input').value !== valueBefore,
+      label: dd.querySelector('.dd-value').textContent
+    };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.open, 'меню не открылось');
+  assert(r.closed, 'меню не закрылось после выбора');
+  assert(r.changed, 'значение не изменилось');
+  return `выбрано: ${r.label}`;
+});
+
+await check('история удаляется по одной карточке', async () => {
+  const r = await ev(`(async () => {
+    window.LiftStore.addHistory({ id: 'smoke-h1', title: 'Smoke One', poster: '', year: 2020, type: 1 });
+    window.LiftStore.addHistory({ id: 'smoke-h2', title: 'Smoke Two', poster: '', year: 2021, type: 1 });
+    location.hash = '#/library?tab=history';
+    for (let i = 0; i < 40 && !document.querySelector('.card[data-id="smoke-h1"] [data-action="forget-history"]'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    const before = document.querySelectorAll('.card[data-id^="smoke-h"]').length;
+    const btn = document.querySelector('.card[data-id="smoke-h1"] [data-action="forget-history"]');
+    if (!btn) return { error: 'карточка истории не появилась' };
+    btn.click();
+    await new Promise(r => setTimeout(r, 300));
+    const after = document.querySelectorAll('.card[data-id^="smoke-h"]').length;
+    document.querySelectorAll('.card[data-id^="smoke-h"] [data-action="forget-history"]').forEach((b) => b.click());
+    await new Promise(r => setTimeout(r, 300));
+    return { error: null, before, after };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.before >= 2 && r.after === r.before - 1, `было ${r.before}, стало ${r.after}`);
+  return `${r.before} → ${r.after}`;
+});
+
+await check('крестик удаления виден только при наведении', async () => {
+  const meta = await ev(`(async () => {
+    window.LiftStore.addHistory({ id: 'smoke-h3', title: 'Smoke Three', poster: '', year: 2022, type: 1 });
+    /* The previous check already sits on this tab, and setting the same hash
+       fires no hashchange; bounce through home to force a re-render. */
+    location.hash = '#/home';
+    await new Promise(r => setTimeout(r, 250));
+    location.hash = '#/library?tab=history';
+    for (let i = 0; i < 40 && !document.querySelector('.card[data-id="smoke-h3"] .card-x'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    await new Promise(r => setTimeout(r, 250));
+    const btn = document.querySelector('.card[data-id="smoke-h3"] .card-x');
+    if (!btn) return { error: 'нет крестика' };
+    const card = btn.closest('.card');
+    const rect = card.getBoundingClientRect();
+    const cs = getComputedStyle(btn);
+    return { error: null, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 3),
+             opacity: cs.opacity, events: cs.pointerEvents,
+             icon: (btn.querySelector('use') || {}).getAttribute?.('href') || '' };
+  })()`);
+  assert(!meta.error, meta.error || '');
+  assert(meta.icon.endsWith('i-close'), `иконка не крестик: ${meta.icon}`);
+  assert(meta.opacity === '0', `крестик виден без наведения: opacity=${meta.opacity}`);
+  assert(meta.events === 'none', 'крестик перехватывает клики без наведения');
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: meta.x, y: meta.y, button: 'none' });
+  await sleep(300);
+  const hovered = await ev(`getComputedStyle(document.querySelector('.card[data-id="smoke-h3"] .card-x')).opacity`);
+  assert(hovered === '1', `при наведении крестик не появился: opacity=${hovered}`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, button: 'none' });
+  const cleaned = await ev(`(async () => {
+    const btn = document.querySelector('.card[data-id="smoke-h3"] .card-x');
+    if (btn) btn.click();
+    await new Promise(r => setTimeout(r, 260));
+    return !document.querySelector('.card[data-id="smoke-h3"]');
+  })()`);
+  assert(cleaned, 'временная запись истории не удалилась');
+  return `скрыт → ${hovered}, иконка ${meta.icon.replace('#i-', '')}`;
+});
+
+await check('в избранном крестик вместо сердца', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/library?tab=favorites';
+    for (let i = 0; i < 60 && !document.querySelector('.grid .card'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    await new Promise(r => setTimeout(r, 250));
+    const cards = [...document.querySelectorAll('.grid .card')];
+    return {
+      cards: cards.length,
+      crosses: cards.filter((c) => c.querySelector('.card-x[data-action="unfav"]')).length,
+      hearts: cards.filter((c) => c.querySelector('.card-fav')).length,
+      icon: cards[0] ? ((cards[0].querySelector('.card-x use') || {}).getAttribute?.('href') || '') : '',
+      empty: !!document.querySelector('.empty')
+    };
+  })()`);
+  if (r.empty || !r.cards) return 'избранное пусто — пропущено';
+  assert(r.crosses === r.cards, `крестик не у всех карточек: ${r.crosses}/${r.cards}`);
+  assert(r.hearts === 0, 'в избранном осталось сердце');
+  assert(r.icon.endsWith('i-close'), `иконка не крестик: ${r.icon}`);
+  return `${r.cards} карточек: крестик, без сердца`;
+});
+
+await check('новая тема применяется', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/settings?theme=1';
+    for (let i = 0; i < 40 && !document.querySelector('.chip[data-theme]'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    window.LiftStore.patchSettings({ theme: 'rose' });
+    await new Promise(r => setTimeout(r, 120));
+    const t = document.documentElement.getAttribute('data-theme');
+    const cards = document.querySelectorAll('.chip[data-theme]').length;
+    window.LiftStore.patchSettings({ theme: 'contrast' });
+    return { t, cards };
+  })()`);
+  assert(r.t === 'rose', `data-theme = ${r.t}`);
+  assert(r.cards >= 8, `тем в списке: ${r.cards}`);
+  return `тёмно-розовая тема, ${r.cards} тем в списке`;
+});
+
+await check('разделы меню и профиль настраиваются', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/settings?nav=1';
+    for (let i = 0; i < 40 && !document.getElementById('nav-config'); i++) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+    const toggle = document.querySelector('#nav-config [data-nav-toggle="cartoons"]');
+    if (!toggle) return { error: 'нет переключателя разделов' };
+    window.LiftStore.patchSettings({ navHidden: ['cartoons', 'anime_films', 'tvshows'] });
+    await new Promise(r => setTimeout(r, 160));
+    const had = [...document.querySelectorAll('#nav .nav-item')].some((b) => b.dataset.navKey === 'cartoons');
+    toggle.click();
+    await new Promise(r => setTimeout(r, 180));
+    const shown = [...document.querySelectorAll('#nav .nav-item')].some((b) => b.dataset.navKey === 'cartoons');
+    toggle.click();
+    await new Promise(r => setTimeout(r, 180));
+    const hiddenAgain = ![...document.querySelectorAll('#nav .nav-item')].some((b) => b.dataset.navKey === 'cartoons');
+
+    const input = document.getElementById('profile-name');
+    input.value = 'Smoke Profile';
+    document.getElementById('profile-save').click();
+    await new Promise(r => setTimeout(r, 160));
+    const chip = document.getElementById('nav-account-name').textContent;
+    window.LiftStore.patchSettings({ profileName: '' });
+    return { error: null, had, shown, hiddenAgain, chip };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.had === false && r.shown === true && r.hiddenAgain === true, `переключение не сработало: ${JSON.stringify(r)}`);
+  assert(r.chip === 'Smoke Profile', `имя в чипе: ${r.chip}`);
+  return 'раздел скрыт/показан, имя обновилось';
+});
+
+await check('пробел не активирует кнопку под фокусом', async () => {
+  const r = await ev(`(() => {
+    const p = document.getElementById('player');
+    const wasHidden = p.hidden;
+    p.hidden = false;
+    const b = document.createElement('button');
+    b.textContent = 'x';
+    document.body.appendChild(b);
+    b.focus();
+    let clicked = 0;
+    b.addEventListener('click', () => clicked++);
+    const down = new KeyboardEvent('keydown', { key:' ', code:'Space', bubbles:true, cancelable:true });
+    b.dispatchEvent(down);
+    const up = new KeyboardEvent('keyup', { key:' ', code:'Space', bubbles:true, cancelable:true });
+    b.dispatchEvent(up);
+    b.remove();
+    p.hidden = wasHidden;
+    return { prevented: down.defaultPrevented, upPrevented: up.defaultPrevented, clicked };
+  })()`);
+  assert(r.prevented, 'keydown не отменён');
+  assert(r.upPrevented, 'keyup не отменён');
+  assert(r.clicked === 0, `кнопка нажалась ${r.clicked} раз`);
+  return 'фокус на кнопке, Space перехвачен';
+});
+
+await check('вкладка «Актёры» показывает только участников серии', async () => {
+  const r = await ev(`(async () => {
+    if (!window.LiftCast) return { error: 'нет window.LiftCast' };
+    const info = await (await fetch('https://api.liftw.ws/info/454')).json();
+    const cast = info.people.actors.slice();
+    const items = await window.LiftCast.episodeCast({
+      id: '454', title: 'Менталист', originName: 'The Mentalist', year: 2008,
+      isSeries: true, season: 5, episode: 5, actors: cast
+    });
+    const vanPelt = (items || []).find((x) => x.role === 'Grace Van Pelt');
+    const photos = (items || []).filter((x) => x.photo).length;
+    /* S6E9: IMDb still bills «Grace Van Pelt», but in the story she is already
+       married and the panel must say «Grace Rigsby». */
+    const s6 = await window.LiftCast.episodeCast({
+      id: '454', title: 'Менталист', originName: 'The Mentalist', year: 2008,
+      isSeries: true, season: 6, episode: 9, actors: []
+    });
+    const grace6 = (s6 || []).find((x) => /Ригетти/.test(x.name || '') || /Righetti/.test(x.name || ''));
+    /* A throwaway id keeps the real progress of title 454 untouched. */
+    const pl = {
+      title: 'Менталист', video_domains: [],
+      seasons: [{ season: 5, episodes: [
+        { episode: 5, episode_label: '5', title: 'Red Dawn', duration: 2593, streams: { hls: '' } }
+      ] }]
+    };
+    window.LiftPlayer.open({
+      id: 'smoke-cast', title: 'Менталист', originName: 'The Mentalist',
+      poster: '', year: 2008, type: 3, cast, playlist: pl, season: 5, episode: 5, position: 0
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 1600));
+    document.getElementById('btn-settings').click();
+    await new Promise((r) => setTimeout(r, 150));
+    const tabs = [...document.querySelectorAll('.panel-tab')].map((b) => b.textContent);
+    const tab = document.querySelector('[data-tab="cast"]');
+    if (tab) tab.click();
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      const hint = (document.querySelector('.panel-hint') || {}).textContent || '';
+      if (!/Собираем/.test(hint)) break;
+    }
+    const rows = document.querySelectorAll('.panel-cast-item').length;
+    const head = (document.querySelector('.panel-section-head') || {}).textContent || '';
+    const firstRole = (document.querySelector('.panel-cast-role') || {}).textContent || '';
+    window.LiftPlayer.close();
+    await new Promise((r) => setTimeout(r, 150));
+    return {
+      error: null, tabs, total: items ? items.length : 0,
+      vanPelt: vanPelt ? { name: vanPelt.name, role: vanPelt.role } : null,
+      photos, grace6: grace6 ? grace6.role : null,
+      s6total: s6 ? s6.length : 0,
+      rows, head, firstRole, closed: !window.LiftPlayer.isOpen()
+    };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.tabs.includes('Актёры'), 'нет вкладки: ' + r.tabs.join(', '));
+  assert(r.total >= 10 && r.total <= 80, 'актёров в серии: ' + r.total);
+  assert(r.vanPelt && r.vanPelt.role === 'Grace Van Pelt', 'Грейс в S5E5: ' + JSON.stringify(r.vanPelt));
+  assert(r.grace6 === 'Grace Rigsby', 'роль Грейс в S6E9: ' + r.grace6);
+  assert(r.s6total >= 10, 'актёров в S6E9: ' + r.s6total);
+  assert(r.photos / r.total >= 0.7, `с портретом ${r.photos} из ${r.total}`);
+  assert(/В серии/.test(r.head), 'заголовок: ' + r.head);
+  assert(r.rows > 0 && /Patrick Jane/.test(r.firstRole), 'первая роль: ' + r.firstRole);
+  assert(r.closed, 'плеер не закрылся');
+  return `${r.total} актёров, ${r.photos} с портретом, S6E9 — «${r.grace6}»`;
+});
+
+await check('цвет субтитров применяется к living-стилю', async () => {
+  const r = await ev(`(async () => {
+    const s = window.LiftStore.settings();
+    window.LiftPlayer.setSettings({ ...s, subtitleColor:'#ffd76a' });
+    await new Promise(r => setTimeout(r, 120));
+    const box = document.getElementById('subs-box');
+    return { hi: box.style.getPropertyValue('--sub-hi'),
+             lo: box.style.getPropertyValue('--sub-lo'),
+             color: getComputedStyle(box).color };
+  })()`);
+  assert(r.hi === '#ffd76a', `--sub-hi = ${r.hi}`);
+  assert(r.color === 'rgb(255, 215, 106)', `color = ${r.color}`);
+  return `${r.hi} / ${r.color}`;
+});
+
+await check('караоке-заполнение управляет шириной', async () => {
+  const r = await ev(`(() => {
+    /* The real #subs-box lives inside a hidden player, so it has no layout box.
+       Recreate the same DOM in a visible off-screen host to measure the CSS. */
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-9999px;top:0;font-size:22px;font-family:"Segoe UI",sans-serif';
+    host.innerHTML = '<div class="subs-box"><span class="sub-line">' +
+      '<span class="sub-word" style="--fill:0.5"><span class="sub-base">Проверка</span>' +
+      '<span class="sub-fill" data-text="Проверка"></span></span></span></div>';
+    document.body.appendChild(host);
+    const w = host.querySelector('.sub-word');
+    const f = host.querySelector('.sub-fill');
+    const ww = parseFloat(getComputedStyle(w).width);
+    const fw = parseFloat(getComputedStyle(f).width);
+    host.remove();
+    return { ww, fw, ratio: ww ? fw / ww : 0 };
+  })()`);
+  assert(r.ww > 0, 'слово не имеет ширины');
+  assert(r.ratio > 0.42 && r.ratio < 0.58, `коэффициент заполнения ${r.ratio}`);
+  return `fill 50% → ${(r.ratio * 100).toFixed(1)}% ширины`;
+});
+
+await check('подборка «Шедевр» собирается из каталога', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/home';
+    await new Promise((r) => setTimeout(r, 250));
+    location.hash = '#/catalog/films';
+    for (let i = 0; i < 60 && !document.querySelector('[data-filter="genre"]'); i++) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const chip = [...document.querySelectorAll('.chips .chip')].find((b) => b.textContent.trim() === 'Шедевр');
+    if (!chip) return { error: 'нет чипа «Шедевр», hash=' + decodeURIComponent(location.hash) };
+    chip.click();
+    /* The shelf resolves 65 names on a cold cache and paints batch by batch. */
+    for (let i = 0; i < 200; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      if (document.querySelectorAll('.mp-block .card').length >= 30) break;
+    }
+    const sections = [...document.querySelectorAll('.mp-block')].map((b) => ({
+      title: (b.querySelector('.section-title') || {}).textContent,
+      count: b.querySelectorAll('.card').length
+    }));
+    const titles = [...document.querySelectorAll('.mp-block .card-title')].map((e) => e.textContent);
+    const out = {
+      error: null,
+      hash: decodeURIComponent(location.hash),
+      sections,
+      total: titles.length,
+      hasDexter: titles.some((t) => t.includes('Декстер')),
+      hasMentalist: titles.some((t) => t.includes('Менталист')),
+      active: [...document.querySelectorAll('.chips .chip.active')].map((b) => b.textContent.trim()),
+      genre: (document.querySelector('[data-filter="genre"]') || {}).value
+    };
+    location.hash = '#/home';
+    await new Promise((r) => setTimeout(r, 200));
+    return out;
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(/genre=Шедевр/.test(r.hash), 'hash: ' + r.hash);
+  assert(r.sections.length === 2, 'разделов: ' + r.sections.length);
+  assert(r.total >= 30, 'карточек: ' + r.total);
+  assert(r.hasDexter && r.hasMentalist, 'нет Декстера или Менталиста');
+  assert(r.active.join() === 'Шедевр', 'активный чип: ' + r.active.join(', '));
+  assert(r.genre === 'Шедевр', 'жанр в селекторе: ' + r.genre);
+  return `${r.total} карточек, разделы ${r.sections.map((s) => s.title + ' ' + s.count).join(' / ')}`;
+});
+
+await check('нет ошибок в консоли', async () => {
+  const errs = await ev(`JSON.stringify(window.__smokeErrors || [])`);
+  const list = JSON.parse(errs);
+  assert(list.length === 0, list.join('; '));
+});
+
+// Restore whatever the user had selected before the test.
+await ev(`window.LiftStore.patchSettings(${JSON.stringify(JSON.parse(original))})`);
+cleanup();
+
+const failed = results.filter((r) => !r.ok).length;
+console.log(`\nИтого: ${results.length - failed}/${results.length} проверок пройдено`);
+process.exit(failed ? 1 : 0);

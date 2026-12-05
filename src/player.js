@@ -1,0 +1,2332 @@
+/* Nitrate desktop player: HLS (hls.js) + DASH (dash.js) fallback. */
+(function () {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+
+  const player = $('player');
+  const video = $('video');
+  const subsLayer = $('subs-layer');
+  const subsBox = $('subs-box');
+  const ui = $('player-ui');
+  const loading = $('player-loading');
+  const errorBox = $('player-error');
+  const errorText = errorBox.querySelector('.player-error-text');
+  const panel = $('player-panel');
+  const panelTitle = $('panel-title');
+  const panelTabs = $('panel-tabs');
+  const panelBody = $('panel-body');
+  const seek = $('seek');
+  const seekPlayed = $('seek-played');
+  const seekBuffer = $('seek-buffer');
+  const seekThumb = $('seek-thumb');
+  const timeCurrent = $('time-current');
+  const timeTotal = $('time-total');
+  const toastEl = $('toast');
+
+  let hls = null;
+  let dash = null;
+  let current = null; // { meta, playlist, season, episode, episodeObj, audioName }
+  let hideTimer = null;
+  let cursorTimer = null;
+  let subRaf = 0;
+  let subDelay = 0;
+  let lastCueSig = '';
+  let toastTimer = null;
+  let saveTimer = null;
+  let lastSave = 0;
+  let settings = {};
+  let panelOpen = false;
+  let panelTab = 'video';
+  let panelSource = '';
+  let escArmedAt = 0;
+  let subtitles = [];
+  let subTrackEl = null;
+  let activeSubKey = '';
+  let seriesEpisodes = []; // flattened [{season, episode, obj}]
+  let currentIndex = -1;
+  let castExpanded = false;
+  /* Per-episode billing block: idle -> loading -> ready|failed. */
+  let castState = { key: '', phase: 'idle', items: null };
+  let pendingSeek = 0;
+  let destroyed = false;
+  let lastHlsError = null;
+  let suppressSave = false;
+  let fallbackTried = false;
+  let activeKind = '';
+  let volumeTimer = null;
+  let chromeHover = false;
+  let lastKeyAt = 0;
+  let lastFocus = null;
+  let panelTrigger = null;
+  let networkRetries = 0;
+  let preferredDomain = null;
+  let triedDomains = new Set();
+  let failedHosts = new Set();
+  let activeUrl = '';
+  let lastProbeAt = 0;
+  let stallTimer = null;
+  let waitingTimer = null;
+
+  const api = (path, opts) => window.lift.api(path, opts);
+
+  /* --------------------------------------------------------------- utils */
+
+  function setIcon(btn, name) {
+    const use = btn && btn.querySelector('use');
+    if (use) use.setAttribute('href', '#i-' + name);
+  }
+
+  function setPill(btn, text) {
+    if (!btn) return;
+    const span = btn.querySelector('span');
+    if (span) span.textContent = text;
+    else btn.textContent = text;
+  }
+
+  function fmt(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+    const s = Math.floor(seconds % 60);
+    const m = Math.floor((seconds / 60) % 60);
+    const h = Math.floor(seconds / 3600);
+    const mm = h ? String(m).padStart(2, '0') : String(m);
+    return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+  }
+
+  function toast(text, ms = 2200) {
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, ms);
+  }
+
+  function showError(message) {
+    clearStallWatchdog();
+    errorText.textContent = message || 'Неизвестная ошибка';
+    errorBox.hidden = false;
+    loading.hidden = true;
+    if (panelOpen) closePanel();
+  }
+
+  /* A CDN can accept the manifest but never deliver media. Without this the
+     spinner would run forever, so surface an error after a short grace period. */
+  function clearStallWatchdog() {
+    clearTimeout(stallTimer);
+    stallTimer = null;
+  }
+
+  function armStallWatchdog(startAt) {
+    clearStallWatchdog();
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (player.hidden || !current) return;
+      if (video.readyState >= 2) return;
+      /* A dead CDN can accept the manifest and then never deliver a segment.
+         There may be no fatal hls.js error to trigger the mirror switch, so
+         try every untried mirror before giving up on the transport. */
+      if (tryNextDomain(startAt)) return;
+      if (tryFallback(startAt)) return;
+      setLoading(false);
+      showError('Видео не загружается: сервер видео не отвечает. Попробуйте ещё раз.');
+    }, 22000);
+  }
+
+  function hideError() {
+    errorBox.hidden = true;
+  }
+
+  function setLoading(on) {
+    loading.hidden = !on;
+  }
+
+  function armUiHide(ms) {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      /* A control under the pointer must not fade out mid-click. */
+      if (!video.paused && !panelOpen && !chromeHover && errorBox.hidden) player.classList.add('idle');
+    }, ms || 3200);
+  }
+
+  function showUi() {
+    escArmedAt = 0;
+    player.classList.remove('idle');
+    armUiHide(3200);
+  }
+
+  function hideUi() {
+    clearTimeout(hideTimer);
+    player.classList.add('idle');
+  }
+
+  /* The cursor has its own timer, completely separate from the chrome. Mouse
+     movement wakes the pointer only — it never brings back the player menu. */
+  function armCursorHide() {
+    clearTimeout(cursorTimer);
+    if (video.paused || panelOpen || player.hidden) {
+      player.classList.remove('cursor-hidden');
+      return;
+    }
+    cursorTimer = setTimeout(() => player.classList.add('cursor-hidden'), 2800);
+  }
+
+  function showCursor() {
+    player.classList.remove('cursor-hidden');
+    armCursorHide();
+  }
+
+  function keepCursor() {
+    clearTimeout(cursorTimer);
+    player.classList.remove('cursor-hidden');
+  }
+
+  /* Play/pause can come from a key press. Keys must not wake the controls, so
+     the media events only reveal the chrome when the mouse did it. */
+  function revealForMedia() {
+    if (Date.now() - lastKeyAt < 400) return;
+    showUi();
+  }
+
+  /* ------------------------------------------------------------- playlist */
+
+  function flatten(seasons) {
+    const out = [];
+    (seasons || []).forEach((s) => {
+      (s.episodes || []).forEach((e) => out.push({ season: s.season, episode: e.episode, obj: e }));
+    });
+    out.sort((a, b) => Number(a.season) - Number(b.season) || Number(a.episode) - Number(b.episode));
+    return out;
+  }
+
+  function findEpisode(playlist, season, episode) {
+    const list = flatten(playlist.seasons);
+    if (!list.length) return null;
+    if (season == null) return list[0];
+    const exact = list.find((x) => Number(x.season) === Number(season) && Number(x.episode) === Number(episode));
+    if (exact) return exact;
+    const bySeason = list.find((x) => Number(x.season) === Number(season));
+    return bySeason || list[0];
+  }
+
+  function episodeLabel(item) {
+    if (!item) return '';
+    return 'Сезон ' + item.season + ' · Серия ' + (item.obj.episode_label || item.episode);
+  }
+
+  function episodeTitle(item) {
+    if (!item) return '';
+    const o = item.obj || {};
+    /* "name" is the real episode title ("1. The Crimson Ticket"), while
+       "title" is the generic "Менталист (5 сезон) - 1 серия". Try the name
+       first, strip the numeric prefix, and only then fall back. */
+    const strip = (v) => String(v || '').replace(/^\s*\d+\s*[.)\-–—]\s*/, '').trim();
+    const candidates = [strip(o.name), String(o.title || '').trim()];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      if (/сезон/i.test(raw) && /серия|эпизод/i.test(raw)) continue;
+      if (/^сезон\s+\d+/i.test(raw)) continue;
+      if (/^\d+\s*(сезон|серия|эпизод)/i.test(raw)) continue;
+      return raw;
+    }
+    return '';
+  }
+
+  function episodeWatched(item) {
+    const p = storedEpisodeProgress(item);
+    if (!p) return false;
+    const position = Number(p.position) || 0;
+    const duration = Number(p.duration) || 0;
+    return position > 20 || (duration > 0 && position / duration >= 0.05);
+  }
+
+  /* -------------------------------------------------------------- loading */
+
+  async function open(opts) {
+    destroyed = false;
+    const wasOpen = !player.hidden;
+    if (wasOpen) saveProgress(true);
+    current = {
+      meta: opts.meta || opts,
+      playlist: null,
+      season: opts.season ?? null,
+      episode: opts.episode ?? null,
+      episodeObj: null,
+      /* Title-level cast, already ranked by screen time in app.js. The API
+         has no per-episode cast, so this is the same list the title page
+         shows under "В ролях". */
+      cast: Array.isArray(opts.cast) ? opts.cast : [],
+      /* Track choice the phone stored for this title, so the desktop resumes
+         with the same audio and subtitles instead of resetting them. */
+      prefs: {
+        audioTitle: opts.audioTitle || '',
+        subtitleLabel: opts.subtitleLabel || '',
+        subtitlesDisabled: opts.subtitlesDisabled !== false
+      }
+    };
+    settings = (window.LiftStore && window.LiftStore.settings()) || {};
+    panelOpen = false;
+    panel.hidden = true;
+    ui.classList.remove('panel-open');
+    panelTab = 'video';
+    panelSource = '';
+    castExpanded = false;
+    castState = { key: '', phase: 'idle', items: null };
+    episodeSeason = null;
+    panelBody.dataset.tab = '';
+    panelBody.scrollTop = 0;
+    escArmedAt = 0;
+    applyColorGrade();
+    applyEqualizer();
+    applySubtitleStyle();
+    applyVideoFit();
+    fallbackTried = false;
+    activeKind = '';
+    activeUrl = '';
+    triedDomains = new Set();
+    networkRetries = 0;
+    player.hidden = false;
+    document.body.style.overflow = 'hidden';
+    /* Keep keyboard focus inside the player: otherwise Tab walks the page
+       behind it and the back button looks dead. */
+    if (!wasOpen) {
+      lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    [$('titlebar'), $('app')].forEach((el) => { if (el) el.inert = true; });
+    player.focus({ preventScroll: true });
+    hideError();
+    setLoading(true);
+    pendingSeek = opts.position || 0;
+    resetMedia();
+    applyVolume();
+    video.defaultPlaybackRate = settings.speed || 1;
+    video.playbackRate = settings.speed || 1;
+    clearTimeout(toastTimer);
+    toastEl.hidden = true;
+    $('player-title').textContent = opts.meta?.title || opts.title || '';
+    $('player-subtitle').textContent = '';
+    $('btn-episodes').hidden = true;
+    $('btn-prev').hidden = true;
+    $('btn-next').hidden = true;
+    showUi();
+    showCursor();
+    pendingSeek = opts.position || 0;
+
+    try {
+      /* The title page already fetched the playlist to decide which episode to
+         resume. Reusing it saves a round trip before the first frame. */
+      let pl = opts.playlist && typeof opts.playlist === 'object' ? opts.playlist : null;
+      if (!pl) {
+        const res = await api('/playlist?id=' + encodeURIComponent(opts.id));
+        if (!res.ok || !res.data || typeof res.data !== 'object') {
+          throw new Error('Не удалось получить плейлист (' + res.status + ')');
+        }
+        pl = res.data;
+      }
+      current.playlist = pl;
+      current.meta = { ...current.meta, title: pl.title || current.meta.title, playlistId: opts.id };
+
+      if (Array.isArray(pl.seasons) && pl.seasons.length) {
+        seriesEpisodes = flatten(pl.seasons);
+        const chosen = findEpisode(pl, current.season, current.episode);
+        /* findEpisode builds a fresh record, so indexOf never matches it.
+           Match by season/episode instead, otherwise prev/next stay dead. */
+        currentIndex = chosen
+          ? seriesEpisodes.findIndex((x) => Number(x.season) === Number(chosen.season) && Number(x.episode) === Number(chosen.episode))
+          : -1;
+        current.season = chosen ? chosen.season : null;
+        current.episode = chosen ? chosen.episode : null;
+        current.episodeObj = chosen ? chosen.obj : null;
+        $('btn-episodes').hidden = false;
+        $('btn-prev').hidden = false;
+        $('btn-next').hidden = false;
+        updateEpisodeUi();
+      }
+
+      ensureEpisodeCast();
+      await attachSource(pl, current.episodeObj, pendingSeek);
+      applyPreferredSubtitle();
+      startSaving();
+      notify();
+    } catch (err) {
+      setLoading(false);
+      showError(String(err && err.message ? err.message : err));
+    }
+  }
+
+  function updateEpisodeUi() {
+    const item = current.episodeObj ? { season: current.season, episode: current.episode, obj: current.episodeObj } : null;
+    const label = episodeLabel(item);
+    const t = episodeTitle(item);
+    const cleanTitle = t && !/сезон|серия/i.test(t) ? t : '';
+    $('player-subtitle').textContent = [label, cleanTitle].filter(Boolean).join(' · ');
+    $('btn-prev').disabled = currentIndex <= 0;
+    $('btn-next').disabled = currentIndex < 0 || currentIndex >= seriesEpisodes.length - 1;
+    $('btn-prev').style.opacity = $('btn-prev').disabled ? '.35' : '1';
+    $('btn-next').style.opacity = $('btn-next').disabled ? '.35' : '1';
+  }
+
+  function resetMedia() {
+    if (hls) { try { hls.destroy(); } catch {} hls = null; }
+    if (dash) { try { dash.reset(); } catch {} dash = null; }
+    if (subTrackEl) { try { video.removeChild(subTrackEl); } catch {} subTrackEl = null; }
+    if (subsBox) subsBox.textContent = '';
+    /* Without clearing this, reopening the same episode with identical cues
+       makes renderCues() think the box is already painted and returns early,
+       leaving subtitles blank until the next cue change. */
+    lastCueSig = '';
+    if (subRaf) { cancelAnimationFrame(subRaf); subRaf = 0; }
+    subtitles = [];
+    activeSubKey = '';
+    activeKind = '';
+    suppressSave = true;
+    try { video.pause(); } catch {}
+    video.removeAttribute('src');
+    try { video.load(); } catch {}
+    setTimeout(() => { suppressSave = false; }, 120);
+  }
+
+  /* CDN mirrors: the playlist lists the same signed path on several hosts.
+     When one host stops answering, switch to the next one before giving up. */
+
+  function hostOf(url) {
+    try { return new URL(url, location.href).host; } catch { return ''; }
+  }
+
+  function withHost(url, host) {
+    if (!url || !host) return url;
+    try {
+      const u = new URL(url, location.href);
+      if (u.host === host) return url;
+      u.host = host;
+      return u.toString();
+    } catch {
+      return url;
+    }
+  }
+
+  function domainList(pl, url) {
+    const out = [];
+    const add = (value) => {
+      String(value || '').split(',').forEach((raw) => {
+        const host = raw.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+        if (host && !out.includes(host)) out.push(host);
+      });
+    };
+    add(hostOf(url));
+    add(pl && pl.video_domains);
+    add(pl && pl.video_domains_reserve);
+    return out;
+  }
+
+  function chooseDomain(pl, url) {
+    const hosts = domainList(pl, url);
+    if (hosts.length < 2) return '';
+    const fresh = hosts.filter((h) => !triedDomains.has(h) && !failedHosts.has(h));
+    const pool = fresh.length ? fresh : hosts.filter((h) => !triedDomains.has(h));
+    if (!pool.length) return '';
+    if (preferredDomain && pool.includes(preferredDomain)) return preferredDomain;
+    return pool[0];
+  }
+
+  function streamSource(pl, ep, kind) {
+    const streams = (ep && ep.streams) || pl.streams || {};
+    if (kind === 'dash') return streams.dash_vp9 || streams.dash_av1 || '';
+    return streams.hls || '';
+  }
+
+  function nextDomain(pl, ep, kind) {
+    const source = streamSource(pl, ep, kind);
+    const currentHost = hostOf(activeUrl || source);
+    return domainList(pl, source).find((h) => h !== currentHost && !triedDomains.has(h) && !failedHosts.has(h)) || '';
+  }
+
+  function markDomainFailed(host) {
+    if (!host) return;
+    triedDomains.add(host);
+    failedHosts.add(host);
+    if (preferredDomain === host) preferredDomain = null;
+  }
+
+  function tryNextDomain(startAt) {
+    if (!current || !current.playlist) return false;
+    const pl = current.playlist;
+    const ep = current.episodeObj;
+    const kind = activeKind || 'hls';
+    markDomainFailed(hostOf(activeUrl || streamSource(pl, ep, kind)));
+    const next = nextDomain(pl, ep, kind);
+    if (!next) return false;
+    preferredDomain = next;
+    toast('Сервер видео не отвечает — пробуем зеркало…');
+    resetMedia();
+    setLoading(true);
+    attachSource(pl, ep, startAt, kind === 'dash' ? 'dash' : 'hls').then(() => {
+      startSaving();
+      notify();
+    }).catch((err) => {
+      setLoading(false);
+      showError(String(err && err.message ? err.message : err));
+    });
+    return true;
+  }
+
+  /* Ask the main process which mirror answers, so a dead host does not cost
+     a full network timeout before the first frame. */
+  async function resolveDomain(pl, url) {
+    const hosts = domainList(pl, url);
+    if (hosts.length < 2) return '';
+    if (preferredDomain && hosts.includes(preferredDomain) && !failedHosts.has(preferredDomain)) return preferredDomain;
+    const probe = window.lift && window.lift.probeStreams;
+    /* Probing the mirrors costs about a second on a cold start. The stream's
+       own host is tried first anyway and a dead one is caught by the network
+       error handler, so the probe only primes the choice for the next open. */
+    if (probe && Date.now() - lastProbeAt >= 120000) {
+      lastProbeAt = Date.now();
+      const candidates = hosts.filter((h) => !failedHosts.has(h));
+      if (candidates.length >= 2) {
+        probe(candidates.map((h) => withHost(url, h))).then((results) => {
+          const working = (results || [])
+            .filter((r) => r && r.ok)
+            .sort((a, b) => (a.ms || 0) - (b.ms || 0));
+          const host = working.length ? hostOf(working[0].url) : '';
+          if (host) preferredDomain = host;
+        }).catch(() => {});
+      }
+    }
+    return chooseDomain(pl, url);
+  }
+
+  async function attachSource(pl, ep, startAt, forceKind) {
+    armStallWatchdog(startAt);
+    const streams = (ep && ep.streams) || pl.streams || {};
+    const preferDash = forceKind ? forceKind === 'dash' : !!settings.preferDash;
+    const sourceHls = streams.hls;
+    const sourceDash = streams.dash_vp9 || streams.dash_av1;
+    const domain = await resolveDomain(pl, sourceHls || sourceDash || '');
+    const hlsUrl = withHost(sourceHls, domain);
+    const dashUrl = withHost(sourceDash, domain);
+
+    subtitles = (ep && ep.cc) || pl.cc || [];
+    buildAudioNames((ep && ep.audio) || pl.audio);
+
+    const canHls = window.Hls && window.Hls.isSupported();
+    const canNativeHls = video.canPlayType('application/vnd.apple.mpegurl');
+    const canDash = window.dashjs && window.MediaSource;
+
+    if (preferDash && dashUrl && canDash) {
+      return playDash(dashUrl, startAt);
+    }
+    if (hlsUrl && (canHls || canNativeHls)) {
+      if (canHls) return playHls(hlsUrl, startAt);
+      activeKind = 'hls';
+      activeUrl = hlsUrl;
+      video.src = hlsUrl;
+      video.addEventListener('loadedmetadata', () => seekTo(startAt), { once: true });
+      video.play().catch(() => {});
+      setLoading(false);
+      return;
+    }
+    if (dashUrl && canDash) return playDash(dashUrl, startAt);
+    if (hlsUrl) {
+      activeKind = 'hls';
+      activeUrl = hlsUrl;
+      video.src = hlsUrl;
+      video.play().catch(() => {});
+      setLoading(false);
+      return;
+    }
+    throw new Error('В плейлисте нет доступных потоков');
+  }
+
+  /* If one transport fails, try the other one once before surfacing an error. */
+  function tryFallback(startAt) {
+    if (fallbackTried || !current || !current.playlist) return false;
+    fallbackTried = true;
+    const pl = current.playlist;
+    const ep = current.episodeObj;
+    const streams = (ep && ep.streams) || pl.streams || {};
+    const canHls = (window.Hls && window.Hls.isSupported()) || video.canPlayType('application/vnd.apple.mpegurl');
+    const canDash = window.dashjs && window.MediaSource;
+    let next = null;
+    if (activeKind === 'dash') next = streams.hls && canHls ? 'hls' : null;
+    else if (activeKind === 'hls') next = (streams.dash_vp9 || streams.dash_av1) && canDash ? 'dash' : null;
+    if (!next) return false;
+    toast('Поток не отвечает — пробуем другой…');
+    resetMedia();
+    setLoading(true);
+    attachSource(pl, ep, startAt, next).then(() => {
+      startSaving();
+      notify();
+    }).catch((err) => {
+      setLoading(false);
+      showError(String(err && err.message ? err.message : err));
+    });
+    return true;
+  }
+
+  function seekTo(pos) {
+    if (!pos || !Number.isFinite(pos)) return;
+    try { video.currentTime = pos; } catch {}
+  }
+
+  function playHls(url, startAt) {
+    setLoading(true);
+    activeKind = 'hls';
+    activeUrl = url;
+    networkRetries = 0;
+    let mediaRetries = 0;
+    return new Promise((resolve) => {
+      hls = new window.Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        /* Every playlist on this CDN carries only 360p and 720p. hls.js starts
+           from a conservative 500 kbps estimate, so it downloads a 360p
+           segment first and visibly upshifts a couple of seconds later. The
+           real link is ~9 Mbps and the top rendition is ~1.1 Mbps, so starting
+           at the top removes a wasted segment and the quality jump. */
+        abrEwmaDefaultEstimate: 6 * 1000 * 1000,
+        testBandwidth: false,
+        startLevel: -1,
+        /* Resuming at 26:00 must not download the first segment and then throw
+           the buffer away: tell hls.js where the playhead actually starts. */
+        startPosition: startAt > 0 ? startAt : -1,
+        capLevelToPlayerSize: false,
+        /* Ride out CDN hiccups with a deeper forward buffer instead of
+           stalling in the middle of a scene. */
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 120 * 1000 * 1000,
+        backBufferLength: 60,
+        maxBufferHole: 0.5,
+        startFragPrefetch: true,
+        manifestLoadingMaxRetry: 6,
+        levelLoadingMaxRetry: 6,
+        fragLoadingMaxRetry: 8,
+        fragLoadingRetryDelay: 500,
+        highBufferWatchdogPeriod: 2,
+        nudgeMaxRetry: 8
+      });
+      hls.subtitleDisplay = false;
+      let resolved = false;
+      const done = () => { if (!resolved) { resolved = true; setLoading(false); resolve(); } };
+
+      hls.on(window.Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(url));
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        networkRetries = 0;
+        /* Attaching a MediaSource resets the element to its default rate, so
+           the saved speed has to be applied again here. */
+        video.defaultPlaybackRate = settings.speed || 1;
+        video.playbackRate = settings.speed || 1;
+        applyPreferredLevel();
+        applyPreferredAudio();
+        seekTo(startAt);
+        video.play().catch(() => {});
+        done();
+        renderQualityLabel();
+        renderAudioLabel();
+      });
+      hls.on(window.Hls.Events.LEVEL_SWITCHED, renderQualityLabel);
+      hls.on(window.Hls.Events.AUDIO_TRACK_SWITCHED, renderAudioLabel);
+      hls.on(window.Hls.Events.ERROR, (_e, data) => {
+        if (activeKind !== 'hls') return;
+        lastHlsError = (data.type || '') + '/' + (data.details || '') + ' fatal=' + !!data.fatal;
+        if (!data.fatal) return;
+        const at = Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : startAt;
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && current && nextDomain(current.playlist, current.episodeObj, 'hls')) {
+          done();
+          if (tryNextDomain(at)) return;
+        }
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 1) {
+          networkRetries += 1;
+          toast('Ошибка сети, пробуем восстановить…');
+          try { hls.startLoad(); } catch {}
+          return;
+        }
+        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 1) {
+          mediaRetries += 1;
+          try { hls.recoverMediaError(); } catch {}
+          return;
+        }
+        done();
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && tryNextDomain(at)) return;
+        if (!tryFallback(at)) {
+          setLoading(false);
+          showError('HLS: ' + (data.details || 'ошибка воспроизведения'));
+        }
+      });
+      hls.attachMedia(video);
+    });
+  }
+
+  function playDash(url, startAt) {
+    setLoading(true);
+    activeKind = 'dash';
+    activeUrl = url;
+    try {
+      dash = window.dashjs.MediaPlayer().create();
+      dash.updateSettings({ streaming: { buffer: { fastSwitchEnabled: true } } });
+      dash.on(window.dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+        seekTo(startAt);
+        video.play().catch(() => {});
+        setLoading(false);
+      });
+      dash.on(window.dashjs.MediaPlayer.events.ERROR, (e) => {
+        if (activeKind !== 'dash') return;
+        const at = Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : startAt;
+        if (tryNextDomain(at)) return;
+        if (!tryFallback(at)) {
+          setLoading(false);
+          showError('DASH: ' + ((e.error && (e.error.message || e.error.code)) || 'ошибка воспроизведения'));
+        }
+      });
+      dash.initialize(video, url, false);
+    } catch (err) {
+      setLoading(false);
+      showError('DASH: ' + String(err));
+    }
+    return Promise.resolve();
+  }
+
+  /* ---------------------------------------------------------- audio/level */
+
+  let audioNames = [];
+
+  function buildAudioNames(audio) {
+    audioNames = (audio && audio.names) || [];
+    if (!audioNames.length) audioNames = [];
+  }
+
+  function audioTracks() {
+    if (hls && hls.audioTracks) return hls.audioTracks;
+    return [];
+  }
+
+  function renderAudioLabel() {
+    const btn = $('btn-audio');
+    if (!btn) return;
+    const idx = hls ? hls.audioTrack : -1;
+    const tracks = audioTracks();
+    let name = '';
+    if (idx >= 0) name = audioNames[idx] || (tracks[idx] && (tracks[idx].name || tracks[idx].lang)) || '';
+    if (!name && audioNames.length) name = audioNames[0];
+    setPill(btn, name ? 'Звук: ' + name : 'Звук');
+    btn.title = 'Аудиодорожка: ' + (name || 'по умолчанию');
+  }
+
+  function audioLabelAt(index) {
+    const tracks = audioTracks();
+    const track = tracks[index];
+    return audioNames[index] || (track && (track.name || track.lang)) || '';
+  }
+
+  function currentAudioLabel() {
+    const idx = hls ? hls.audioTrack : -1;
+    if (idx < 0) return '';
+    return audioLabelAt(idx);
+  }
+
+  function applyPreferredAudio() {
+    const tracks = audioTracks();
+    if (!tracks.length) return;
+    /* The account remembers the track per title; the local preference is the
+       fallback when that title does not have it. */
+    const wants = [];
+    if (current && current.prefs && current.prefs.audioTitle) wants.push(current.prefs.audioTitle);
+    if (settings.audioName) wants.push(settings.audioName);
+    for (const want of wants) {
+      const needle = String(want).toLowerCase();
+      const idx = tracks.findIndex((t, i) => (audioLabelAt(i) || '').toLowerCase().includes(needle));
+      if (idx >= 0) { hls.audioTrack = idx; return; }
+    }
+  }
+
+  function applyPreferredSubtitle() {
+    const prefs = (current && current.prefs) || {};
+    if (prefs.subtitlesDisabled !== false) return;
+    const want = String(prefs.subtitleLabel || '').trim().toLowerCase();
+    if (!want) return;
+    const hit = subtitles.find((sub) => String(sub.name || '').toLowerCase().includes(want));
+    if (hit) setSubtitle(hit.url, hit.name);
+  }
+
+  function renderQualityLabel() {
+    const btn = $('btn-quality');
+    if (!hls) { setPill(btn, 'Авто'); return; }
+    const lvl = hls.levels && hls.levels[hls.currentLevel];
+    if (hls.autoLevelEnabled || !lvl) setPill(btn, 'Авто');
+    else setPill(btn, lvl.height ? lvl.height + 'p' : Math.round(lvl.bitrate / 1000) + ' kbps');
+  }
+
+  function applyPreferredLevel() {
+    if (!hls || !hls.levels) return;
+    const pref = settings.quality;
+    if (!pref || pref === 'auto') { hls.currentLevel = -1; return; }
+    const target = Number(pref);
+    const sorted = hls.levels.map((l, i) => ({ i, h: l.height || 0 })).sort((a, b) => b.h - a.h);
+    const pick = sorted.find((l) => l.h && l.h <= target) || sorted[sorted.length - 1];
+    if (pick) hls.currentLevel = pick.i;
+  }
+
+  /* ---------------------------------------------------------------- volume */
+
+  function syncVolumeUi() {
+    const btn = $('btn-mute');
+    const off = video.muted || video.volume === 0;
+    setIcon(btn, off ? 'mute' : 'volume');
+    btn.title = off ? 'Включить звук (M)' : 'Звук (M)';
+  }
+
+  function persistVolume() {
+    clearTimeout(volumeTimer);
+    volumeTimer = setTimeout(() => {
+      if (window.LiftStore) window.LiftStore.patchSettings({ volume: video.volume, muted: video.muted });
+    }, 250);
+  }
+
+  function applyVolume() {
+    const s = settings || {};
+    const v = typeof s.volume === 'number' ? Math.max(0, Math.min(1, s.volume)) : 1;
+    video.volume = v;
+    video.muted = !!s.muted || v === 0;
+    $('volume').value = v;
+    syncVolumeUi();
+  }
+
+  function setVolume(next) {
+    const v = Math.max(0, Math.min(1, next));
+    video.volume = v;
+    video.muted = v === 0;
+    $('volume').value = v;
+    syncVolumeUi();
+    persistVolume();
+  }
+
+  function toggleMute() {
+    if (video.muted || video.volume === 0) {
+      video.muted = false;
+      if (video.volume === 0) {
+        video.volume = 0.6;
+        $('volume').value = 0.6;
+      }
+    } else {
+      video.muted = true;
+    }
+    syncVolumeUi();
+    persistVolume();
+  }
+
+  /* ---------------------------------------------------- color & equalizer */
+
+  const COLOR_PRESETS = [
+    ['off', 'Выкл', { brightness: 1, contrast: 1, saturation: 1, hue: 0 }],
+    ['cinema', 'Кино', { brightness: 1.04, contrast: 1.12, saturation: 1.08, hue: -4 }],
+    ['warm', 'Тёплый', { brightness: 1.05, contrast: 1.04, saturation: 1.14, hue: 6 }],
+    ['cool', 'Холодный', { brightness: 1.02, contrast: 1.06, saturation: .94, hue: -9 }],
+    ['punch', 'Контраст', { brightness: 1.02, contrast: 1.28, saturation: 1.18, hue: 0 }],
+    ['night', 'Ночь', { brightness: .84, contrast: 1.1, saturation: .9, hue: -2 }],
+    ['film', 'Плёнка', { brightness: 1.03, contrast: 1.06, saturation: .92, hue: 8 }],
+    ['noir', 'Нуар', { brightness: .96, contrast: 1.24, saturation: 0, hue: 0 }],
+    ['vivid', 'Сочный', { brightness: 1.04, contrast: 1.14, saturation: 1.32, hue: 0 }],
+    ['faded', 'Выцветший', { brightness: 1.07, contrast: .88, saturation: .78, hue: 2 }],
+    ['sunset', 'Закат', { brightness: 1.06, contrast: 1.06, saturation: 1.2, hue: 12 }],
+    ['arctic', 'Арктика', { brightness: 1.04, contrast: 1.08, saturation: .86, hue: -14 }],
+    ['horror', 'Хоррор', { brightness: .82, contrast: 1.3, saturation: .82, hue: -10 }],
+    ['anime', 'Аниме', { brightness: 1.05, contrast: 1.1, saturation: 1.26, hue: -2 }],
+    ['soft', 'Мягкий', { brightness: 1.05, contrast: .94, saturation: 1.02, hue: 0 }]
+  ];
+
+  const COLOR_KEYS = [
+    ['brightness', 'Яркость', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
+    ['contrast', 'Контраст', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
+    ['saturation', 'Насыщенность', 0, 2, .01, (v) => Math.round(v * 100) + '%'],
+    ['hue', 'Оттенок', -180, 180, 1, (v) => Math.round(v) + '°']
+  ];
+
+  const EQ_BANDS = [60, 230, 910, 3600, 14000];
+  const EQ_LABELS = ['60', '230', '910', '3.6k', '14k'];
+  const EQ_PRESETS = [
+    ['off', 'Выкл', [0, 0, 0, 0, 0]],
+    ['cinema', 'Кино', [4, 2, 0, 1, 3]],
+    ['music', 'Музыка', [3, 1, -1, 2, 4]],
+    ['voice', 'Голос', [-2, 0, 4, 3, -1]],
+    ['bass', 'Бас', [8, 5, 1, 0, -1]],
+    ['treble', 'Верх', [-1, 0, 1, 4, 6]],
+    ['loud', 'Громче', [6, 3, 0, 2, 3]],
+    ['rock', 'Рок', [5, 2, -2, 3, 4]],
+    ['jazz', 'Джаз', [4, 2, 0, 2, 3]],
+    ['acoustic', 'Акустика', [3, 1, 1, 2, 2]],
+    ['podcast', 'Подкаст', [-3, 0, 5, 2, -2]],
+    ['night', 'Ночь', [3, 2, 0, -3, -5]]
+  ];
+
+  let audioCtx = null;
+  let eqSource = null;
+  let eqNodes = [];
+  let colorSaveTimer = null;
+  let eqSaveTimer = null;
+  let subSaveTimer = null;
+
+  /* Subtitle styling. The native cue renderer ignores almost everything, so the
+     cues are read from a hidden track and painted into .subs-box ourselves. */
+  const SUB_FONTS = {
+    sans: '"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+    serif: 'Georgia, "Times New Roman", serif',
+    mono: 'Consolas, "Courier New", monospace',
+    condensed: '"Arial Narrow", "Segoe UI", sans-serif'
+  };
+  const SUB_COLORS = [
+    ['#ffffff', 'Белый'],
+    ['#f4e6c8', 'Тёплый'],
+    ['#ffd76a', 'Жёлтый'],
+    ['#b9f6ca', 'Зелёный'],
+    ['#a7e8ff', 'Голубой']
+  ];
+  const SUB_BG_COLORS = [
+    ['#080a0c', 'Чёрный'],
+    ['#1b1e23', 'Графит'],
+    ['#2e3238', 'Дым'],
+    ['#4a4f57', 'Серый'],
+    ['#ffffff', 'Белый']
+  ];
+  const SUB_DEFAULTS = {
+    subtitleSize: 22,
+    subtitleFont: 'sans',
+    subtitleWeight: 600,
+    subtitleColor: '#ffffff',
+    subtitleBg: 55,
+    subtitleBgColor: '#080a0c',
+    subtitleOutline: 55,
+    subtitlePos: 'bottom',
+    subtitleLine: 1.35,
+    subtitleWidth: 76,
+    subtitleDelay: 0
+  };
+
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function numOr(value, fallback) {
+    return Number.isFinite(Number(value)) ? Number(value) : fallback;
+  }
+
+  function colorGrade() {
+    const cg = settings.colorGrade || {};
+    return {
+      preset: cg.preset || 'off',
+      brightness: numOr(cg.brightness, 1),
+      contrast: numOr(cg.contrast, 1),
+      saturation: numOr(cg.saturation, 1),
+      hue: numOr(cg.hue, 0)
+    };
+  }
+
+  function applyColorGrade() {
+    const cg = colorGrade();
+    const neutral = cg.brightness === 1 && cg.contrast === 1 && cg.saturation === 1 && cg.hue === 0;
+    video.style.filter = neutral ? '' : 'brightness(' + cg.brightness + ') contrast(' + cg.contrast + ') saturate(' + cg.saturation + ') hue-rotate(' + cg.hue + 'deg)';
+  }
+
+  function persistColorSoon(cg) {
+    clearTimeout(colorSaveTimer);
+    colorSaveTimer = setTimeout(() => {
+      if (window.LiftStore) window.LiftStore.patchSettings({ colorGrade: cg });
+    }, 220);
+  }
+
+  function equalizer() {
+    const eq = settings.equalizer || {};
+    const gains = Array.isArray(eq.gains) ? eq.gains.slice(0, EQ_BANDS.length).map((g) => numOr(g, 0)) : [];
+    while (gains.length < EQ_BANDS.length) gains.push(0);
+    return { preset: eq.preset || 'off', gains };
+  }
+
+  /* The graph is created only once, and only when the user actually moves a
+     band. A MediaElementSource reroutes the element's audio, so we never create
+     it for the flat preset. */
+  function ensureAudioGraph() {
+    if (audioCtx) return true;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    try {
+      audioCtx = new Ctx();
+      eqSource = audioCtx.createMediaElementSource(video);
+      eqNodes = EQ_BANDS.map((freq) => {
+        const node = audioCtx.createBiquadFilter();
+        node.type = 'peaking';
+        node.frequency.value = freq;
+        node.Q.value = 1.1;
+        node.gain.value = 0;
+        return node;
+      });
+      let node = eqSource;
+      eqNodes.forEach((band) => { node.connect(band); node = band; });
+      node.connect(audioCtx.destination);
+      return true;
+    } catch {
+      audioCtx = null;
+      eqSource = null;
+      eqNodes = [];
+      return false;
+    }
+  }
+
+  function applyEqualizer() {
+    const eq = equalizer();
+    if (!eq.gains.some((g) => Math.abs(g) > .05)) {
+      eqNodes.forEach((node) => { node.gain.value = 0; });
+      return;
+    }
+    if (!ensureAudioGraph()) return;
+    eqNodes.forEach((node, i) => { node.gain.value = eq.gains[i]; });
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  }
+
+  function persistEqSoon(eq) {
+    clearTimeout(eqSaveTimer);
+    eqSaveTimer = setTimeout(() => {
+      if (window.LiftStore) window.LiftStore.patchSettings({ equalizer: eq });
+    }, 220);
+  }
+
+  function applyVideoFit() {
+    const fit = String(settings.videoFit || 'contain');
+    video.style.objectFit = fit === 'cover' ? 'cover' : fit === 'fill' ? 'fill' : 'contain';
+  }
+
+  function hexToRgb(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    if (!m) return '8, 10, 12';
+    return parseInt(m[1], 16) + ', ' + parseInt(m[2], 16) + ', ' + parseInt(m[3], 16);
+  }
+
+  function hexToRgba(hex, a) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return 'rgba(255,255,255,' + a + ')';
+    return 'rgba(' + parseInt(m[1].slice(0, 2), 16) + ', ' +
+      parseInt(m[1].slice(2, 4), 16) + ', ' +
+      parseInt(m[1].slice(4, 6), 16) + ', ' + a + ')';
+  }
+
+  function subtitleStyle() {
+    const size = Math.max(12, Math.min(48, numOr(settings.subtitleSize, SUB_DEFAULTS.subtitleSize)));
+    const font = SUB_FONTS[settings.subtitleFont] ? settings.subtitleFont : SUB_DEFAULTS.subtitleFont;
+    const weight = [400, 600, 700].includes(Number(settings.subtitleWeight)) ? Number(settings.subtitleWeight) : SUB_DEFAULTS.subtitleWeight;
+    const rawColor = String(settings.subtitleColor || '');
+    const rawBgColor = String(settings.subtitleBgColor || '');
+    const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor.toLowerCase() : SUB_DEFAULTS.subtitleColor;
+    const bgColor = /^#[0-9a-f]{6}$/i.test(rawBgColor) ? rawBgColor.toLowerCase() : SUB_DEFAULTS.subtitleBgColor;
+    const bg = Math.max(0, Math.min(100, numOr(settings.subtitleBg, SUB_DEFAULTS.subtitleBg)));
+    const outline = Math.max(0, Math.min(100, numOr(settings.subtitleOutline, SUB_DEFAULTS.subtitleOutline)));
+    const pos = ['bottom', 'center', 'top'].includes(settings.subtitlePos) ? settings.subtitlePos : SUB_DEFAULTS.subtitlePos;
+    const line = Math.max(1, Math.min(2, numOr(settings.subtitleLine, SUB_DEFAULTS.subtitleLine)));
+    const width = Math.max(40, Math.min(96, numOr(settings.subtitleWidth, SUB_DEFAULTS.subtitleWidth)));
+    const delay = Math.max(-10, Math.min(10, numOr(settings.subtitleDelay, SUB_DEFAULTS.subtitleDelay)));
+    return { size, font, weight, color, bg, bgColor, outline, pos, line, width, delay };
+  }
+
+  function paintSubtitleBox(el, s, scale) {
+    const bg = s.bg / 100;
+    const outline = s.outline / 100;
+    el.style.fontFamily = SUB_FONTS[s.font];
+    el.style.fontSize = Math.round(s.size * (scale || 1)) + 'px';
+    el.style.fontWeight = String(s.weight);
+    el.style.color = s.color;
+    el.style.lineHeight = String(s.line);
+    el.style.background = bg > 0 ? 'rgba(' + hexToRgb(s.bgColor) + ', ' + bg.toFixed(2) + ')' : 'transparent';
+    el.style.maxWidth = s.width + '%';
+    el.style.textShadow = outline > 0
+      ? '0 1px 2px rgba(0,0,0,' + (0.5 + outline * 0.4).toFixed(2) + '), ' +
+        '0 0 ' + Math.round(2 + outline * 9) + 'px rgba(0,0,0,' + (0.3 + outline * 0.55).toFixed(2) + '), ' +
+        '0 0 1px rgba(0,0,0,' + (0.4 + outline * 0.6).toFixed(2) + ')'
+      : 'none';
+    /* Karaoke words use these two stops: full colour for the sung half and a
+       translucent tint of the SAME colour for the unsung half. Both are real
+       text colours (never background-clip:text), so the chosen hue is exact
+       and the inherited text-shadow outline still works. */
+    el.style.setProperty('--sub-hi', s.color);
+    el.style.setProperty('--sub-lo', hexToRgba(s.color, 0.62));
+  }
+
+  function applySubtitleStyle() {
+    if (!subsLayer || !subsBox) return;
+    const s = subtitleStyle();
+    subsLayer.classList.toggle('pos-bottom', s.pos === 'bottom');
+    subsLayer.classList.toggle('pos-center', s.pos === 'center');
+    subsLayer.classList.toggle('pos-top', s.pos === 'top');
+    subDelay = s.delay;
+    paintSubtitleBox(subsBox, s, 1);
+    document.querySelectorAll('.subs-preview-text').forEach((el) => paintSubtitleBox(el, s, 0.78));
+    /* A changed subtitle delay moves the active cue, so redraw immediately. */
+    renderCues();
+    paintSubFills();
+  }
+
+  function cueText(cue) {
+    return String((cue && cue.text) || '')
+      .replace(/\r/g, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]*>/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  /* Music-player style lyrics: the active cue is split into words and each
+     word fills left-to-right over its slice of the cue. WebVTT has no per-word
+     timings here, so the cue duration is distributed by character count. */
+  function buildKaraoke(cues) {
+    const frag = document.createDocumentFragment();
+    cues.forEach((cue, idx) => {
+      const line = document.createElement('span');
+      line.className = 'sub-line' + (idx < cues.length - 1 ? ' dim' : '');
+      const start = Number(cue.startTime) || 0;
+      const dur = Math.max(0.12, (Number(cue.endTime) || start + 1) - start);
+      String(cueText(cue) || '').split('\n').forEach((seg, si) => {
+        if (si) line.appendChild(document.createElement('br'));
+        const tokens = seg.split(/(\s+)/);
+        const letters = seg.replace(/\s/g, '').length || 1;
+        let consumed = 0;
+        tokens.forEach((tok) => {
+          if (!tok) return;
+          if (/^\s+$/.test(tok)) { line.appendChild(document.createTextNode(tok)); return; }
+          const word = document.createElement('span');
+          word.className = 'sub-word';
+          const base = document.createElement('span');
+          base.className = 'sub-base';
+          base.textContent = tok;
+          /* The sung half is a clipped copy driven by --fill. A real text
+             colour (not background-clip:text) is essential: Chromium renders
+             gradient-clipped glyphs dimmed in this Electron build, which made
+             every subtitle colour look white/grey. */
+          const fillSpan = document.createElement('span');
+          fillSpan.className = 'sub-fill';
+          fillSpan.dataset.text = tok;
+          word.appendChild(base);
+          word.appendChild(fillSpan);
+          const from = consumed / letters;
+          consumed += tok.replace(/\s/g, '').length;
+          const to = consumed / letters;
+          word.dataset.s = (start + dur * from).toFixed(3);
+          word.dataset.e = (start + dur * to).toFixed(3);
+          line.appendChild(word);
+        });
+      });
+      frag.appendChild(line);
+    });
+    return frag;
+  }
+
+  function paintSubFills() {
+    if (!subsBox) return false;
+    const words = subsBox.querySelectorAll('.sub-word');
+    if (!words.length) return false;
+    const at = (Number(video.currentTime) || 0) - subDelay;
+    words.forEach((el) => {
+      const s = Number(el.dataset.s) || 0;
+      const e = Number(el.dataset.e) || s;
+      const fill = e > s ? Math.max(0, Math.min(1, (at - s) / (e - s))) : (at >= s ? 1 : 0);
+      el.style.setProperty('--fill', fill.toFixed(3));
+      el.classList.toggle('singing', fill > 0.01 && fill < 0.995);
+    });
+    return true;
+  }
+
+  function subTick() {
+    /* No need to repaint fills while paused — the frozen frame keeps the last
+       computed values and the loop would just burn a frame every 16 ms. */
+    if (!activeSubKey || player.hidden || video.paused || !subsBox) { subRaf = 0; return; }
+    if (!paintSubFills()) { subRaf = 0; return; }
+    subRaf = requestAnimationFrame(subTick);
+  }
+
+  function renderCues() {
+    if (!subsBox) return;
+    const track = subTrackEl && subTrackEl.track;
+    let cues = [];
+    if (track && activeSubKey) {
+      /* Cue timings come from the file; the user can shift them when the
+         subtitles were ripped from a different dub and drift. */
+      const at = (Number(video.currentTime) || 0) - subDelay;
+      try {
+        if (track.cues && track.cues.length) {
+          cues = Array.from(track.cues)
+            .filter((c) => at >= c.startTime - 0.04 && at <= c.endTime && cueText(c));
+        } else {
+          cues = Array.from(track.activeCues || []).filter((c) => cueText(c));
+        }
+      } catch { cues = []; }
+    }
+    const sig = cues.map((c) => c.startTime + ':' + c.endTime + ':' + cueText(c)).join('|');
+    if (sig === lastCueSig) return;
+    lastCueSig = sig;
+    subsBox.replaceChildren(buildKaraoke(cues));
+    /* Paint immediately: cuechange also fires while paused/seeking, when the
+       rAF loop is stopped, so the freshly built words need their fill now. */
+    paintSubFills();
+    if (cues.length) {
+      if (!subRaf) subRaf = requestAnimationFrame(subTick);
+    } else if (subRaf) {
+      cancelAnimationFrame(subRaf);
+      subRaf = 0;
+    }
+  }
+
+  /* "hidden" keeps cue timings alive without letting the browser draw them. */
+  function bindCueTrack(trackEl) {
+    const track = trackEl && trackEl.track;
+    if (!track) return;
+    try { track.mode = 'hidden'; } catch {}
+    track.addEventListener('cuechange', renderCues);
+    trackEl.addEventListener('cuechange', renderCues);
+    renderCues();
+  }
+
+  /* Some titles ship a subtitle track per dub ("ТВ3", "Universal Russia").
+     When the user switches the audio, follow it if such a track exists. */
+  function matchSubtitleToAudio(label) {
+    const needle = String(label || '').toLowerCase().trim();
+    if (!needle || !activeSubKey) return;
+    const hit = subtitles.find((s) => String(s.name || '').toLowerCase().includes(needle));
+    if (!hit || hit.url === activeSubKey) return;
+    setSubtitle(hit.url, hit.name);
+  }
+
+  function persistSubSoon(patch) {
+    clearTimeout(subSaveTimer);
+    subSaveTimer = setTimeout(() => {
+      if (window.LiftStore) window.LiftStore.patchSettings(patch);
+    }, 180);
+  }
+
+  function setSubSetting(patch) {
+    Object.assign(settings, patch);
+    applySubtitleStyle();
+    if (window.LiftStore) window.LiftStore.patchSettings(patch);
+  }
+
+  function eqPoints(gains) {
+    const w = 280;
+    const mid = 31;
+    const amp = 26;
+    return gains.map((g, i) => {
+      const x = (i / (EQ_BANDS.length - 1)) * w;
+      const y = mid - (g / 12) * amp;
+      return x.toFixed(1) + ',' + y.toFixed(1);
+    }).join(' ');
+  }
+
+  function eqCurve(gains) {
+    return '<svg class="eq-curve" viewBox="0 0 280 62" preserveAspectRatio="none" aria-hidden="true">' +
+      '<line class="eq-grid" x1="0" y1="15.5" x2="280" y2="15.5"/>' +
+      '<line class="eq-grid" x1="0" y1="46.5" x2="280" y2="46.5"/>' +
+      '<line class="eq-zero" x1="0" y1="31" x2="280" y2="31"/>' +
+      '<polyline class="eq-line" points="' + eqPoints(gains) + '"/>' +
+      '</svg>';
+  }
+
+  /* --------------------------------------------------------------- panel */
+
+  function panelTabsList() {
+    const tabs = [['video', 'Видео'], ['audio', 'Звук'], ['subs', 'Субтитры']];
+    if (current && Array.isArray(current.cast) && current.cast.length) tabs.push(['cast', 'Актёры']);
+    if (seriesEpisodes.length) tabs.push(['episodes', 'Серии']);
+    return tabs;
+  }
+
+  function openPanel(tab, source) {
+    if (!current && !seriesEpisodes.length) return;
+    if (panelOpen && panelSource === source && source) { closePanel(); return; }
+    panelTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelTab = tab || panelTab || 'video';
+    panelSource = source || '';
+    panelOpen = true;
+    panel.hidden = false;
+    ui.classList.add('panel-open');
+    player.classList.remove('idle');
+    clearTimeout(hideTimer);
+    keepCursor();
+    renderPanel();
+    /* The panel draws its own backdrop layer — let app.js size it now that it
+       is visible (it has no layout box while hidden). */
+    window.dispatchEvent(new Event('lift:panel-bgfx'));
+  }
+
+  function closePanel() {
+    if (!panelOpen) return;
+    panelOpen = false;
+    panelSource = '';
+    panel.hidden = true;
+    ui.classList.remove('panel-open');
+    /* Give the keyboard back to whatever opened the panel. */
+    if (panelTrigger && panelTrigger.isConnected) panelTrigger.focus({ preventScroll: true });
+    panelTrigger = null;
+    showUi();
+    showCursor();
+  }
+
+  function renderPanel() {
+    if (!panelOpen) return;
+    const tabs = panelTabsList();
+    const currentTab = tabs.find((t) => t[0] === panelTab) ? panelTab : 'video';
+    panelTab = currentTab;
+    panelTitle.textContent = (tabs.find((t) => t[0] === currentTab) || tabs[0])[1];
+    panelTabs.innerHTML = tabs.map(([id, label]) =>
+      '<button class="panel-tab' + (id === currentTab ? ' active' : '') + '" role="tab" aria-selected="' + (id === currentTab) + '" data-tab="' + id + '">' + label + '</button>'
+    ).join('');
+    panelTabs.querySelectorAll('.panel-tab').forEach((btn) => {
+      btn.onclick = () => { panelTab = btn.dataset.tab; panelSource = 'tab'; renderPanel(); };
+    });
+
+    const sameTab = panelBody.dataset.tab === currentTab;
+    const scroll = sameTab ? panelBody.scrollTop : 0;
+    if (currentTab === 'video') renderVideoTab();
+    else if (currentTab === 'audio') renderAudioTab();
+    else if (currentTab === 'subs') renderSubsTab();
+    else if (currentTab === 'cast') renderCastTab();
+    else if (currentTab === 'episodes') renderEpisodesTab();
+    panelBody.dataset.tab = currentTab;
+    if (sameTab) panelBody.scrollTop = scroll;
+  }
+
+  function renderVideoTab() {
+    const cg = colorGrade();
+    const levels = hls && hls.levels
+      ? hls.levels.map((l, i) => ({ l, i })).sort((a, b) => (b.l.height || 0) - (a.l.height || 0))
+      : [];
+    const autoActive = !hls || hls.autoLevelEnabled;
+    const qualityChips = '<button class="chip' + (autoActive ? ' active' : '') + '" data-q="auto">Авто</button>' +
+      levels.map(({ l, i }) => {
+        const label = l.height ? l.height + 'p' : Math.round(l.bitrate / 1000) + ' kbps';
+        const active = hls && !hls.autoLevelEnabled && hls.currentLevel === i;
+        return '<button class="chip' + (active ? ' active' : '') + '" data-q="' + i + '">' + label + '</button>';
+      }).join('');
+
+    const speeds = [.5, .75, 1, 1.25, 1.5, 2].map((s) =>
+      '<button class="chip' + (Math.abs(video.playbackRate - s) < .01 ? ' active' : '') + '" data-speed="' + s + '">' + s + 'x</button>'
+    ).join('');
+
+    const fit = String(settings.videoFit || 'contain');
+    const FIT_MODES = [
+      ['contain', 'По размеру', 'contain'],
+      ['cover', 'Заполнить', 'убрать полосы'],
+      ['fill', 'Растянуть', 'fill']
+    ];
+    const fitChips = FIT_MODES.map(([id, label]) =>
+      '<button class="chip' + (fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
+    ).join('');
+    const fitLabel = (FIT_MODES.find(([id]) => id === fit) || FIT_MODES[0])[2];
+
+    const presetChips = COLOR_PRESETS.map(([id, label]) =>
+      '<button class="chip' + (cg.preset === id ? ' active' : '') + '" data-color="' + id + '">' + label + '</button>'
+    ).join('') + (cg.preset === 'custom' ? '<button class="chip active" data-color="custom">Свои</button>' : '');
+
+    const sliders = COLOR_KEYS.map(([key, label, min, max, step, fmt]) => {
+      const value = cg[key];
+      return '<div class="panel-slider">' +
+        '<label for="cg-' + key + '">' + label + '</label>' +
+        '<output id="cg-' + key + '-val">' + fmt(value) + '</output>' +
+        '<input id="cg-' + key + '" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + value + '" data-color-key="' + key + '" />' +
+        '</div>';
+    }).join('');
+
+    panelBody.innerHTML =
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Качество</span><em>' + (autoActive ? 'авто' : 'выбрано') + '</em></div>' +
+        '<div class="chips">' + qualityChips + '</div>' +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Скорость</span><em>' + video.playbackRate + 'x</em></div>' +
+        '<div class="chips">' + speeds + '</div>' +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Масштаб</span><em>' + fitLabel + '</em></div>' +
+        '<div class="chips">' + fitChips + '</div>' +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Цветокоррекция</span><button class="panel-link" data-color-reset>Сбросить</button></div>' +
+        '<div class="chips">' + presetChips + '</div>' +
+        sliders +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<button class="panel-toggle" data-autonext>' +
+          '<span>Следующая серия автоматически</span>' +
+          '<span class="switch' + (settings.autoNext !== false ? ' on' : '') + '"></span>' +
+        '</button>' +
+      '</div>';
+
+    panelBody.querySelectorAll('[data-q]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!hls) return;
+        hls.currentLevel = btn.dataset.q === 'auto' ? -1 : Number(btn.dataset.q);
+        renderQualityLabel();
+        renderPanel();
+      };
+    });
+
+    panelBody.querySelectorAll('[data-speed]').forEach((btn) => {
+      btn.onclick = () => {
+        const speed = Number(btn.dataset.speed);
+        video.playbackRate = speed;
+        settings.speed = speed;
+        if (window.LiftStore) window.LiftStore.patchSettings({ speed });
+        renderPanel();
+      };
+    });
+
+    panelBody.querySelectorAll('[data-fit]').forEach((btn) => {
+      btn.onclick = () => {
+        settings.videoFit = btn.dataset.fit;
+        applyVideoFit();
+        if (window.LiftStore) window.LiftStore.patchSettings({ videoFit: btn.dataset.fit });
+        renderPanel();
+      };
+    });
+
+    panelBody.querySelectorAll('[data-color]').forEach((btn) => {
+      btn.onclick = () => {
+        const preset = COLOR_PRESETS.find((p) => p[0] === btn.dataset.color);
+        if (!preset) return;
+        settings.colorGrade = { preset: preset[0], ...preset[2] };
+        applyColorGrade();
+        if (window.LiftStore) window.LiftStore.patchSettings({ colorGrade: settings.colorGrade });
+        renderPanel();
+      };
+    });
+
+    const reset = panelBody.querySelector('[data-color-reset]');
+    if (reset) reset.onclick = () => {
+      settings.colorGrade = { preset: 'off', brightness: 1, contrast: 1, saturation: 1, hue: 0 };
+      applyColorGrade();
+      if (window.LiftStore) window.LiftStore.patchSettings({ colorGrade: settings.colorGrade });
+      renderPanel();
+    };
+
+    panelBody.querySelectorAll('[data-color-key]').forEach((input) => {
+      input.oninput = () => {
+        const key = input.dataset.colorKey;
+        const value = Number(input.value);
+        const next = colorGrade();
+        next[key] = value;
+        next.preset = 'custom';
+        settings.colorGrade = next;
+        const meta = COLOR_KEYS.find((c) => c[0] === key);
+        const out = panelBody.querySelector('#cg-' + key + '-val');
+        if (out && meta) out.textContent = meta[5](value);
+        panelBody.querySelectorAll('[data-color]').forEach((chip) => chip.classList.remove('active'));
+        applyColorGrade();
+        persistColorSoon(next);
+      };
+    });
+
+    const autoNext = panelBody.querySelector('[data-autonext]');
+    if (autoNext) autoNext.onclick = () => {
+      const next = settings.autoNext === false;
+      settings.autoNext = next;
+      if (window.LiftStore) window.LiftStore.patchSettings({ autoNext: next });
+      renderPanel();
+    };
+  }
+
+  function renderAudioTab() {
+    const tracks = audioTracks();
+    const rows = tracks.length
+      ? tracks.map((track, i) => {
+          const label = audioNames[i] || track.name || track.lang || ('Дорожка ' + (i + 1));
+          const active = !!hls && hls.audioTrack === i;
+          return '<button class="panel-row' + (active ? ' active' : '') + '" data-audio="' + i + '">' +
+            '<span class="row-main"><span>' + esc(label) + '</span>' + (track.lang ? '<small>' + esc(track.lang) + '</small>' : '') + '</span>' +
+            (active ? '<svg class="icon sm"><use href="#i-check"/></svg>' : '') +
+            '</button>';
+        }).join('')
+      : '<div class="panel-hint">В этом потоке одна аудиодорожка.</div>';
+
+    const eq = equalizer();
+    const presetChips = EQ_PRESETS.map(([id, label]) =>
+      '<button class="chip' + (eq.preset === id ? ' active' : '') + '" data-eq="' + id + '">' + label + '</button>'
+    ).join('');
+
+    const bands = EQ_BANDS.map((freq, i) =>
+      '<div class="eq-band">' +
+        '<span>' + EQ_LABELS[i] + ' Гц</span>' +
+        '<input type="range" min="-12" max="12" step="1" value="' + eq.gains[i] + '" data-eq-band="' + i + '" aria-label="' + EQ_LABELS[i] + ' Гц" />' +
+        '<output id="eq-val-' + i + '">' + (eq.gains[i] > 0 ? '+' : '') + eq.gains[i] + ' дБ</output>' +
+      '</div>'
+    ).join('');
+
+    panelBody.innerHTML =
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Аудиодорожка</span><em>' + (tracks.length || 1) + '</em></div>' +
+        '<div class="panel-list">' + rows + '</div>' +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Эквалайзер</span><button class="panel-link" data-eq-reset>Сбросить</button></div>' +
+        '<div class="chips">' + presetChips + '</div>' +
+        eqCurve(eq.gains) +
+        '<div class="eq-bands">' + bands + '</div>' +
+      '</div>';
+
+    panelBody.querySelectorAll('[data-audio]').forEach((btn) => {
+      btn.onclick = () => {
+        const index = Number(btn.dataset.audio);
+        if (!hls) return;
+        hls.audioTrack = index;
+        const track = tracks[index];
+        const label = audioNames[index] || (track && (track.name || track.lang)) || ('Дорожка ' + (index + 1));
+        settings.audioName = label;
+        if (current && current.prefs) current.prefs.audioTitle = label;
+        if (window.LiftStore) window.LiftStore.patchSettings({ audioName: label });
+        renderAudioLabel();
+        matchSubtitleToAudio(label);
+        renderPanel();
+      };
+    });
+
+    panelBody.querySelectorAll('[data-eq]').forEach((btn) => {
+      btn.onclick = () => {
+        const preset = EQ_PRESETS.find((p) => p[0] === btn.dataset.eq);
+        if (!preset) return;
+        settings.equalizer = { preset: preset[0], gains: preset[2].slice() };
+        applyEqualizer();
+        if (window.LiftStore) window.LiftStore.patchSettings({ equalizer: settings.equalizer });
+        renderPanel();
+      };
+    });
+
+    const reset = panelBody.querySelector('[data-eq-reset]');
+    if (reset) reset.onclick = () => {
+      settings.equalizer = { preset: 'off', gains: [0, 0, 0, 0, 0] };
+      applyEqualizer();
+      if (window.LiftStore) window.LiftStore.patchSettings({ equalizer: settings.equalizer });
+      renderPanel();
+    };
+
+    panelBody.querySelectorAll('[data-eq-band]').forEach((input) => {
+      input.oninput = () => {
+        const index = Number(input.dataset.eqBand);
+        const value = Number(input.value);
+        const next = equalizer();
+        next.gains[index] = value;
+        next.preset = 'custom';
+        settings.equalizer = next;
+        applyEqualizer();
+        const out = panelBody.querySelector('#eq-val-' + index);
+        if (out) out.textContent = (value > 0 ? '+' : '') + value + ' дБ';
+        const line = panelBody.querySelector('.eq-line');
+        if (line) line.setAttribute('points', eqPoints(next.gains));
+        panelBody.querySelectorAll('[data-eq]').forEach((chip) => chip.classList.remove('active'));
+        persistEqSoon(next);
+      };
+    });
+  }
+
+  function renderSubsTab() {
+    const s = subtitleStyle();
+    const dub = currentAudioLabel().toLowerCase().trim();
+    const rows = '<button class="panel-row' + (!activeSubKey ? ' active' : '') + '" data-sub="">' +
+        '<span class="row-main"><span>Выключены</span></span>' +
+        (!activeSubKey ? '<svg class="icon sm"><use href="#i-check"/></svg>' : '') +
+      '</button>' +
+      subtitles.map((sub) => {
+        const active = activeSubKey === sub.url;
+        const forDub = !!dub && String(sub.name || '').toLowerCase().includes(dub);
+        const note = forDub ? 'эта озвучка' : (sub.lang || '');
+        return '<button class="panel-row' + (active ? ' active' : '') + '" data-sub="' + esc(sub.url) + '">' +
+          '<span class="row-main"><span>' + esc(sub.name || 'Субтитры') + '</span>' + (note ? '<small>' + esc(note) + '</small>' : '') + '</span>' +
+          (active ? '<svg class="icon sm"><use href="#i-check"/></svg>' : '') +
+          '</button>';
+      }).join('');
+
+    const section = (title, value, body) =>
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>' + title + '</span>' + (value ? '<em>' + value + '</em>' : '') + '</div>' +
+        body +
+      '</div>';
+    const chips = (attr, list) => '<div class="chips">' + list.map(([value, label, active]) =>
+      '<button class="chip' + (active ? ' active' : '') + '" data-' + attr + '="' + value + '">' + label + '</button>'
+    ).join('') + '</div>';
+    const slider = (label, key, value, max) =>
+      '<div class="panel-slider">' +
+        '<label for="sub-' + key + '">' + label + '</label>' +
+        '<output id="sub-' + key + '-val">' + value + '%</output>' +
+        '<input id="sub-' + key + '" type="range" min="0" max="' + (max || 100) + '" step="5" value="' + value + '" data-subrange="' + key + '">' +
+      '</div>';
+    const audioName = currentAudioLabel();
+    const dubMatched = !!dub && subtitles.some((sub) => String(sub.name || '').toLowerCase().includes(dub));
+    const dubHint = !audioName ? '' : (dubMatched
+      ? 'Озвучка: <b>' + esc(audioName) + '</b>. Субтитры этой озвучки выбраны автоматически.'
+      : 'Озвучка: <b>' + esc(audioName) + '</b>. В базе один файл субтитров, снятый с другой озвучки: если текст расходится, поправьте время в «Синхронизации».');
+    const swatches = (attr, list, active) => '<div class="subs-swatches">' + list.map(([hex, label]) =>
+      '<button class="subs-swatch' + (String(active).toLowerCase() === hex ? ' active' : '') +
+        '" data-' + attr + '="' + hex + '" title="' + label + '" aria-label="' + label + '">' +
+        '<i style="background:' + hex + '"></i></button>'
+    ).join('') + '</div>';
+
+    panelBody.innerHTML =
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Дорожка</span><em>' + subtitles.length + '</em></div>' +
+        '<div class="panel-list">' + rows + '</div>' +
+        (subtitles.length ? '' : '<div class="panel-hint" style="margin-top:10px">Для этого видео субтитры не добавлены.</div>') +
+        (audioName
+          ? '<div class="panel-hint" style="margin-top:10px">' + dubHint + '</div>'
+          : '') +
+      '</div>' +
+      section('Синхронизация', (s.delay > 0 ? '+' : '') + s.delay + ' с', chips('subdelay', [
+        [-2, '−2 с', s.delay === -2], [-1, '−1 с', s.delay === -1], [0, 'Синхронно', s.delay === 0],
+        [1, '+1 с', s.delay === 1], [2, '+2 с', s.delay === 2]
+      ])) +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Оформление</span><em>предпросмотр</em></div>' +
+        '<div class="subs-preview"><div class="subs-preview-text">Так будут выглядеть субтитры</div></div>' +
+      '</div>' +
+      section('Фон', s.bg + '%',
+        chips('subbg', [
+          [0, 'Без фона', s.bg === 0], [30, 'Мягкий', s.bg === 30],
+          [55, 'Средний', s.bg === 55], [80, 'Плотный', s.bg === 80]
+        ]) +
+        '<div class="panel-hint" style="margin:10px 0 6px">Цвет плашки</div>' +
+        swatches('subbgcolor', SUB_BG_COLORS, s.bgColor) +
+        slider('Прозрачность', 'subtitleBg', s.bg)) +
+      section('Цвет текста', '', swatches('subcolor', SUB_COLORS, s.color)) +
+      section('Размер', s.size + ' px', chips('subsize', [
+        [18, 'Мелкий', s.size === 18], [22, 'Обычный', s.size === 22],
+        [26, 'Крупный', s.size === 26], [30, 'Очень крупный', s.size === 30],
+        [34, 'Огромный', s.size === 34]
+      ])) +
+      section('Шрифт', '', chips('subfont', [
+        ['sans', 'Системный', s.font === 'sans'], ['serif', 'С засечками', s.font === 'serif'],
+        ['mono', 'Моно', s.font === 'mono'], ['condensed', 'Узкий', s.font === 'condensed']
+      ])) +
+      section('Насыщенность', '', chips('subweight', [
+        [400, 'Обычная', s.weight === 400], [600, 'Полужирный', s.weight === 600], [700, 'Жирный', s.weight === 700]
+      ])) +
+      section('Обводка', s.outline + '%', slider('Чёткость', 'subtitleOutline', s.outline)) +
+      section('Положение', '', chips('subpos', [
+        ['bottom', 'Снизу', s.pos === 'bottom'], ['center', 'По центру', s.pos === 'center'], ['top', 'Сверху', s.pos === 'top']
+      ])) +
+      section('Ширина', s.width + '%', chips('subwidth', [
+        [60, 'Узко', s.width === 60], [76, 'Средне', s.width === 76], [92, 'Широко', s.width === 92]
+      ])) +
+      section('Интервал', '', chips('subline', [
+        [1.1, 'Плотно', s.line === 1.1], [1.35, 'Обычно', s.line === 1.35], [1.6, 'Свободно', s.line === 1.6]
+      ])) +
+      '<div class="panel-section"><button class="panel-link" data-subreset>Сбросить оформление</button></div>';
+
+    const refresh = () => {
+      const top = panelBody.scrollTop;
+      renderPanel();
+      panelBody.scrollTop = top;
+    };
+
+    panelBody.querySelectorAll('[data-sub]').forEach((btn) => {
+      btn.onclick = () => {
+        const url = btn.dataset.sub;
+        const sub = subtitles.find((x) => x.url === url);
+        setSubtitle(url, sub ? sub.name : '');
+        refresh();
+      };
+    });
+
+    panelBody.querySelectorAll('[data-subsize]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleSize: Number(btn.dataset.subsize) }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subfont]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleFont: btn.dataset.subfont }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subweight]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleWeight: Number(btn.dataset.subweight) }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subcolor]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleColor: btn.dataset.subcolor }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subbg]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleBg: Number(btn.dataset.subbg) }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subbgcolor]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleBgColor: btn.dataset.subbgcolor }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subdelay]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleDelay: Number(btn.dataset.subdelay) }); renderCues(); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subpos]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitlePos: btn.dataset.subpos }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subwidth]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleWidth: Number(btn.dataset.subwidth) }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subline]').forEach((btn) => {
+      btn.onclick = () => { setSubSetting({ subtitleLine: Number(btn.dataset.subline) }); refresh(); };
+    });
+    panelBody.querySelectorAll('[data-subrange]').forEach((input) => {
+      input.oninput = () => {
+        const key = input.dataset.subrange;
+        const value = Number(input.value);
+        settings[key] = value;
+        applySubtitleStyle();
+        const out = panelBody.querySelector('#sub-' + key + '-val');
+        if (out) out.textContent = value + '%';
+        persistSubSoon({ [key]: value });
+      };
+    });
+    const reset = panelBody.querySelector('[data-subreset]');
+    if (reset) reset.onclick = () => { setSubSetting({ ...SUB_DEFAULTS }); refresh(); };
+
+    applySubtitleStyle();
+  }
+
+  let episodeSeason = null;
+
+  /* Who actually played a role in the open episode. The catalogue only has a
+     title-wide list, so app.js bridges to the IMDb billing block (per-episode
+     character names) and hands the result back. Until it arrives — or if it
+     cannot be fetched at all — the ranked title cast stays as a fallback. */
+  function castKey() {
+    if (!current) return '';
+    const isSeries = seriesEpisodes.length > 0 ||
+      !!(current.playlist && Array.isArray(current.playlist.seasons) && current.playlist.seasons.length);
+    return String(current.meta.id) + ':' + (isSeries ? current.season + ':' + current.episode : 'feature');
+  }
+
+  function ensureEpisodeCast() {
+    const mod = window.LiftCast;
+    if (!current || !mod || typeof mod.episodeCast !== 'function') return;
+    if (!Array.isArray(current.cast) || !current.cast.length) return;
+    const key = castKey();
+    if (castState.key === key && castState.phase !== 'idle') return;
+    const isSeries = seriesEpisodes.length > 0 ||
+      !!(current.playlist && Array.isArray(current.playlist.seasons) && current.playlist.seasons.length);
+    castState = { key, phase: 'loading', items: null };
+    mod.episodeCast({
+      id: current.meta.id,
+      title: current.meta.title,
+      originName: current.meta.originName || '',
+      year: current.meta.year,
+      isSeries,
+      season: current.season,
+      episode: current.episode,
+      actors: current.cast
+    }).then((items) => {
+      if (!current || castKey() !== key) return;
+      castState = { key, phase: 'ready', items: Array.isArray(items) && items.length ? items : null };
+      if (panelOpen && panelTab === 'cast') renderCastTab();
+    }).catch(() => {
+      if (!current || castKey() !== key) return;
+      castState = { key, phase: 'failed', items: null };
+      if (panelOpen && panelTab === 'cast') renderCastTab();
+    });
+  }
+
+  function renderCastTab() {
+    ensureEpisodeCast();
+    const titleCast = (current && Array.isArray(current.cast)) ? current.cast : [];
+    const episodeCast = castState.phase === 'ready' && Array.isArray(castState.items) ? castState.items : null;
+    const isEpisode = !!(episodeCast && episodeCast.length);
+    const cast = isEpisode ? episodeCast : titleCast;
+    const isSeries = seriesEpisodes.length > 0;
+    const counts = !isEpisode && cast.some((a) => (Number(a.episode_count) || 0) > 0);
+    const PAGE = 60;
+    const shown = !isEpisode && castExpanded ? cast.length : Math.min(PAGE, cast.length);
+    const list = cast.slice(0, shown);
+
+    const initials = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2)
+      .map((word) => (word[0] || '')).join('').toUpperCase();
+
+    const rows = list.map((a) => {
+      const name = a.name || 'Без имени';
+      /* In episode mode the role is the name the character goes by in that
+         very episode, so it is already the current one. */
+      const role = isEpisode ? (a.role || '') : (Array.isArray(a.characters) ? a.characters[0] : '');
+      const alias = isEpisode && a.alias ? ' <em class="panel-cast-alias">' + esc(a.alias) + '</em>' : '';
+      const eps = isEpisode ? 0 : (Number(a.episode_count) || 0);
+      const photo = isEpisode ? (a.photo || '') : (a.avatar_url || a.photo_url || '');
+      return '<div class="panel-cast-item">' +
+        '<span class="panel-cast-photo">' +
+          '<span class="panel-cast-initials" aria-hidden="true">' + esc(initials(name)) + '</span>' +
+          (photo ? '<img src="' + esc(photo) + '" alt="" loading="lazy" decoding="async" draggable="false">' : '') +
+        '</span>' +
+        '<span class="panel-cast-body">' +
+          '<span class="panel-cast-name">' + esc(name) + '</span>' +
+          (role ? '<span class="panel-cast-role">' + esc(role) + alias + '</span>' : '') +
+        '</span>' +
+        (eps > 1 ? '<span class="panel-cast-eps" title="Серий: ' + eps + '">' + eps + '</span>' : '') +
+        '</div>';
+    }).join('');
+
+    let head;
+    let hint;
+    if (isEpisode) {
+      head = '<span>' + (isSeries ? 'В серии' : 'В фильме') + '</span><em>' +
+        (isSeries && current ? 'S' + current.season + ' · E' + current.episode : cast.length) + '</em>';
+      hint = isSeries
+        ? 'Только те, кто играл в этой серии. Роль — как персонаж зовётся в этой серии.'
+        : 'Только те, кто играл в фильме. Роль — по титрам.';
+    } else {
+      head = '<span>В ролях</span><em>' + cast.length + '</em>';
+      if (!cast.length) hint = 'Для этого тайтла состав не указан.';
+      else if (castState.phase === 'loading') hint = 'Собираем состав серии…';
+      else if (castState.phase === 'failed') hint = 'Состав серии недоступен — показан весь сериал.';
+      else if (castState.phase === 'ready') hint = 'Состав серии не найден — показан весь сериал.';
+      else if (isSeries && counts) hint = 'Цифра справа — число серий с этим актёром.';
+      else hint = 'Порядок — как в титрах.';
+    }
+
+    const hidden = cast.length - shown;
+    const more = !isEpisode && cast.length > PAGE
+      ? '<button class="panel-link panel-cast-more" data-cast-more>' +
+          (castExpanded ? 'Свернуть' : 'Показать всех — ещё ' + hidden) +
+        '</button>'
+      : '';
+
+    panelBody.innerHTML =
+      '<div class="panel-section">' +
+        '<div class="panel-section-head">' + head + '</div>' +
+        '<div class="panel-hint">' + hint + '</div>' +
+        (rows ? '<div class="panel-cast">' + rows + '</div>' : '') +
+        more +
+      '</div>';
+
+    const moreBtn = panelBody.querySelector('[data-cast-more]');
+    if (moreBtn) moreBtn.onclick = () => {
+      castExpanded = !castExpanded;
+      renderPanel();
+    };
+
+    /* A broken portrait must not leave an empty circle: the initials sit
+       underneath, so removing the failed image reveals them. */
+    panelBody.querySelectorAll('.panel-cast-photo img').forEach((img) => {
+      img.addEventListener('error', () => img.remove(), { once: true });
+    });
+  }
+
+  function renderEpisodesTab() {
+    const seasons = [...new Set(seriesEpisodes.map((x) => Number(x.season)))].sort((a, b) => a - b);
+    const season = seasons.includes(Number(episodeSeason)) ? Number(episodeSeason)
+      : (seasons.includes(Number(current?.season)) ? Number(current.season) : seasons[0]);
+    episodeSeason = season;
+    const list = seriesEpisodes
+      .map((item, i) => ({ item, i }))
+      .filter(({ item }) => Number(item.season) === season);
+
+    const rows = list.map(({ item, i }) => {
+      const active = i === currentIndex;
+      const watched = episodeWatched(item);
+      const title = episodeTitle(item);
+      const label = item.obj.episode_label || item.episode;
+      return '<button class="panel-row' + (active ? ' active' : '') + (watched ? ' watched' : '') + '" data-ep="' + i + '">' +
+        '<span class="row-main"><span>' + esc(title || 'Серия ' + label) + '</span>' +
+          '<small>Серия ' + esc(label) + (item.obj.duration ? ' · ' + Math.round(item.obj.duration / 60) + ' мин' : '') + '</small>' +
+        '</span>' +
+        (active || watched ? '<svg class="icon sm' + (active ? '' : ' watched-mark') + '"><use href="#i-check"/></svg>' : '') +
+        '</button>';
+    }).join('');
+
+    const seasonChips = '<div class="chips">' + seasons.map((n) =>
+      '<button class="chip' + (n === season ? ' active' : '') + '" data-season="' + n + '">' +
+        (seasons.length > 1 ? 'Сезон ' + n : 'Все серии') +
+      '</button>'
+    ).join('') + '</div>';
+
+    panelBody.innerHTML =
+      (seasons.length > 1
+        ? '<div class="panel-section">' +
+            '<div class="panel-section-head"><span>Сезоны</span><em>' + seasons.length + '</em></div>' +
+            seasonChips +
+          '</div>'
+        : '') +
+      '<div class="panel-section">' +
+        '<div class="panel-section-head"><span>Серии</span><em>' + list.length + '</em></div>' +
+        '<div class="panel-list">' + rows + '</div>' +
+      '</div>';
+
+    panelBody.querySelectorAll('[data-season]').forEach((btn) => {
+      btn.onclick = () => { episodeSeason = Number(btn.dataset.season); renderEpisodesTab(); };
+    });
+
+    panelBody.querySelectorAll('[data-ep]').forEach((btn) => {
+      btn.onclick = () => {
+        const item = seriesEpisodes[Number(btn.dataset.ep)];
+        closePanel();
+        playEpisode(item);
+      };
+    });
+
+    const activeEl = panelBody.querySelector('.panel-row.active');
+    if (activeEl) activeEl.scrollIntoView({ block: 'center' });
+  }
+
+  function setSubtitle(url, name) {
+    if (subTrackEl) {
+      try { video.removeChild(subTrackEl); } catch {}
+      subTrackEl = null;
+    }
+    activeSubKey = url || '';
+    if (current && current.prefs) {
+      current.prefs.subtitleLabel = url ? (name || '') : '';
+      current.prefs.subtitlesDisabled = !url;
+    }
+    if (!url) {
+      if (subsBox) subsBox.textContent = '';
+      setPill($('btn-subs'), 'Субтитры');
+      return;
+    }
+    const track = document.createElement('track');
+    track.kind = 'subtitles';
+    track.label = name || 'Субтитры';
+    track.srclang = /rus|рус/i.test(name || '') ? 'ru' : 'en';
+    track.src = url;
+    track.default = true;
+    track.onload = () => bindCueTrack(track);
+    subTrackEl = track;
+    video.appendChild(track);
+    bindCueTrack(track);
+    setPill($('btn-subs'), 'Субтитры: ' + (name || 'вкл'));
+  }
+
+  /* ------------------------------------------------------------- episodes */
+
+  function playEpisode(item, startAt = 0) {
+    if (!item) return;
+    /* Leave a checkpoint before the media is torn down. A switch made while
+       the next stream is still loading must not erase the last good position. */
+    if (!player.hidden && current && current.episodeObj) saveProgress(true);
+    const saved = storedEpisodeProgress(item);
+    const savedPosition = Number(saved?.position) || 0;
+    const savedDuration = Number(saved?.duration) || 0;
+    const nearEnd = savedDuration > 0 && savedPosition >= savedDuration - 15;
+    const resumeAt = savedPosition > 0 && !nearEnd
+      ? savedPosition
+      : (Number.isFinite(startAt) ? startAt : 0);
+    current.season = item.season;
+    current.episode = item.episode;
+    current.episodeObj = item.obj;
+    currentIndex = seriesEpisodes.findIndex((x) => Number(x.season) === Number(item.season) && Number(x.episode) === Number(item.episode));
+    updateEpisodeUi();
+    ensureEpisodeCast();
+    fallbackTried = false;
+    networkRetries = 0;
+    setLoading(true);
+    hideError();
+    pendingSeek = resumeAt;
+    resetMedia();
+    applyVolume();
+    video.playbackRate = settings.speed || 1;
+    attachSource(current.playlist, item.obj, resumeAt).then(() => {
+      startSaving();
+      notify();
+    }).catch((err) => {
+      setLoading(false);
+      showError(String(err && err.message ? err.message : err));
+    });
+  }
+
+  function nextEpisode(auto = false) {
+    if (currentIndex < 0 || currentIndex >= seriesEpisodes.length - 1) return false;
+    playEpisode(seriesEpisodes[currentIndex + 1], 0);
+    if (auto) toast('Следующая серия');
+    return true;
+  }
+
+  function prevEpisode() {
+    if (currentIndex <= 0) return false;
+    playEpisode(seriesEpisodes[currentIndex - 1], 0);
+    return true;
+  }
+
+  /* ------------------------------------------------------------- progress */
+
+  function storedEpisodeProgress(item) {
+    if (!current || !window.LiftStore || typeof window.LiftStore.progressForEpisode !== 'function') return null;
+    return window.LiftStore.progressForEpisode(current.meta.id, item.season, item.episode) || null;
+  }
+
+  function progressKey() {
+    const id = current?.meta?.id;
+    if (!id) return null;
+    return id + ':' + (current.season ?? 0) + ':' + (current.episode ?? 0);
+  }
+
+  function progressDuration(prev) {
+    if (video.duration && Number.isFinite(video.duration) && video.duration > 1) return video.duration;
+    const meta = Number(current?.episodeObj?.duration);
+    if (Number.isFinite(meta) && meta > 1) return meta;
+    const stored = Number(prev && prev.duration);
+    return Number.isFinite(stored) && stored > 1 ? stored : 0;
+  }
+
+  function saveProgress(force = false) {
+    if (!current) return;
+    const prev = storedEpisodeProgress({ season: current.season, episode: current.episode });
+    const duration = progressDuration(prev);
+    if (!duration) return;
+    const now = Date.now();
+    if (!force && now - lastSave < 4000) return;
+    lastSave = now;
+    const id = current.meta.id;
+    const prefs = current.prefs || {};
+    /* Switching while the next stream is still loading leaves no decoded
+       media. Keep the last real moment instead of writing a false 0:00. */
+    const hasMedia = video.readyState >= 1 && Number.isFinite(video.currentTime);
+    const position = hasMedia ? video.currentTime : (Number(prev && prev.position) || 0);
+    /* Opening an episode and leaving before it starts must not create a
+       phantom "continue watching" entry at 0:00. */
+    if (!(position > 0) && !(prev && Number(prev.position) > 0)) return;
+    const entry = {
+      id,
+      title: current.meta.title,
+      poster: current.meta.poster,
+      year: current.meta.year,
+      type: current.meta.type,
+      season: current.season,
+      episode: current.episode,
+      episodeTitle: episodeTitle(current.episodeObj ? { obj: current.episodeObj } : null),
+      position,
+      duration,
+      subtitlesDisabled: hasMedia ? !activeSubKey : (prev ? !!prev.subtitlesDisabled : true),
+      audioTitle: currentAudioLabel() || prefs.audioTitle || (prev && prev.audioTitle) || '',
+      subtitleLabel: activeSubKey
+        ? (prefs.subtitleLabel || (prev && prev.subtitleLabel) || '')
+        : ((prev && prev.subtitleLabel) || ''),
+      updatedAt: now
+    };
+    window.LiftStore.saveProgress(progressKey(), entry);
+    notify();
+  }
+
+  function startSaving() {
+    clearInterval(saveTimer);
+    saveTimer = setInterval(() => {
+      if (!video.paused && !video.ended) saveProgress();
+    }, 5000);
+  }
+
+  function notify() {
+    if (typeof window.LiftPlayer.onUpdate === 'function') window.LiftPlayer.onUpdate();
+  }
+
+  /* ------------------------------------------------------------- controls */
+
+  function togglePlay() {
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+  }
+
+  function seekBy(delta) {
+    const d = Number(settings.seekStep) || 10;
+    video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + delta * d));
+  }
+
+  function updateTimeline() {
+    const dur = video.duration || 0;
+    const cur = video.currentTime || 0;
+    const pct = dur ? (cur / dur) * 100 : 0;
+    seekPlayed.style.width = pct + '%';
+    seekThumb.style.left = pct + '%';
+    timeCurrent.textContent = fmt(cur);
+    timeTotal.textContent = dur ? fmt(dur) : '0:00';
+    seek.setAttribute('aria-valuenow', String(dur ? Math.round((cur / dur) * 100) : 0));
+    seek.setAttribute('aria-valuetext', fmt(cur) + ' из ' + (dur ? fmt(dur) : '0:00'));
+    try {
+      if (video.buffered.length) {
+        let end = 0;
+        for (let i = 0; i < video.buffered.length; i++) {
+          if (video.buffered.start(i) <= cur && video.buffered.end(i) >= cur) end = video.buffered.end(i);
+        }
+        seekBuffer.style.width = dur ? (end / dur) * 100 + '%' : '0%';
+      }
+    } catch {}
+  }
+
+  let dragging = false;
+  function seekFromEvent(e) {
+    const rect = seek.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    if (video.duration) video.currentTime = ratio * video.duration;
+  }
+
+  /* ---------------------------------------------------------------- events */
+
+  video.addEventListener('timeupdate', updateTimeline);
+  video.addEventListener('timeupdate', renderCues);
+  video.addEventListener('seeked', renderCues);
+  video.addEventListener('emptied', renderCues);
+  video.addEventListener('progress', updateTimeline);
+  video.addEventListener('durationchange', updateTimeline);
+  video.addEventListener('play', () => {
+    setIcon($('btn-play'), 'pause');
+    revealForMedia();
+    showCursor();
+    /* Resume the karaoke fill loop after a pause (renderCues bails out early
+       when the cue signature has not changed). */
+    if (!subRaf && activeSubKey && subsBox && subsBox.querySelector('.sub-word')) {
+      subRaf = requestAnimationFrame(subTick);
+    }
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  });
+  video.addEventListener('pause', () => {
+    setIcon($('btn-play'), 'play');
+    revealForMedia();
+    keepCursor();
+    if (!suppressSave) saveProgress(true);
+  });
+  video.addEventListener('waiting', () => {
+    /* A one-frame buffer gap is normal; only show the spinner when the wait
+       is long enough to be visible, otherwise it flickers over the picture. */
+    clearTimeout(waitingTimer);
+    waitingTimer = setTimeout(() => {
+      if (video.readyState < 3 && !video.paused) setLoading(true);
+    }, 600);
+  });
+  video.addEventListener('playing', () => { clearTimeout(waitingTimer); clearStallWatchdog(); setLoading(false); });
+  video.addEventListener('canplay', () => { clearTimeout(waitingTimer); clearStallWatchdog(); setLoading(false); });
+  video.addEventListener('error', () => {
+    if (player.hidden) return;
+    setLoading(false);
+    const err = video.error;
+    if (!err || !err.code) return;
+    const at = Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : pendingSeek;
+    if ((err.code === 2 || err.code === 4) && tryNextDomain(at)) return;
+    if (!tryFallback(at)) {
+      showError('Ошибка видео: код ' + err.code + (err.message ? ' — ' + err.message : ''));
+    }
+  });
+  video.addEventListener('ended', () => {
+    saveProgress(true);
+    const auto = settings.autoNext !== false;
+    if (auto && nextEpisode(true)) return;
+    showUi();
+  });
+
+  /* Panel buttons re-render their own subtree, so the clicked node may already
+     be detached when the event bubbles. Use the dispatch path, not closest(). */
+  function isPlayerChrome(e) {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    return path.some((node) => node && node.nodeType === 1 && (
+      node.id === 'player-panel' ||
+      node.id === 'player-error' ||
+      node.classList.contains('player-top') ||
+      node.classList.contains('player-bottom')
+    ));
+  }
+
+  /* Left click only toggles the chrome — it never pauses. Mouse movement is
+     deliberately kept out of showUi(): moving the pointer must wake the cursor
+     only, never the player menu. A double click must not change the screen
+     mode either, so the two clicks that make it up simply toggle the chrome
+     twice and leave it as it was; fullscreen stays on the button and F. */
+  player.addEventListener('click', (e) => {
+    if (isPlayerChrome(e)) return;
+    showCursor();
+    if (panelOpen) { closePanel(); return; }
+    if (player.classList.contains('idle')) showUi();
+    else hideUi();
+  });
+
+  /* Pointer motion touches the cursor timer exclusively. */
+  player.addEventListener('mousemove', showCursor);
+
+  /* Keep the bar alive while the pointer rests on it; when it leaves, shorten
+     the hide delay without ever revealing chrome that was already hidden. */
+  ui.addEventListener('pointerenter', () => {
+    chromeHover = true;
+    clearTimeout(hideTimer);
+  });
+  ui.addEventListener('pointerleave', () => {
+    chromeHover = false;
+    armUiHide(900);
+  });
+  player.addEventListener('focusin', (e) => {
+    if (e.target !== player) showUi();
+  });
+
+  $('btn-play').onclick = togglePlay;
+  $('btn-back10').onclick = () => seekBy(-1);
+  $('btn-fwd10').onclick = () => seekBy(1);
+  $('btn-prev').onclick = () => prevEpisode();
+  $('btn-next').onclick = () => nextEpisode();
+  $('btn-mute').onclick = toggleMute;
+  $('volume').oninput = (e) => setVolume(Number(e.target.value));
+  $('btn-episodes').onclick = () => openPanel('episodes', 'episodes');
+  $('btn-settings').onclick = () => { if (panelOpen) closePanel(); else openPanel(panelTab || 'video', 'settings'); };
+  $('btn-full').onclick = toggleFullscreen;
+  $('panel-close').onclick = closePanel;
+  $('player-back').onclick = close;
+  $('player-retry').onclick = () => {
+    hideError();
+    if (!current || !current.playlist) return;
+    const at = Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : pendingSeek;
+    fallbackTried = false;
+    networkRetries = 0;
+    triedDomains = new Set();
+    failedHosts = new Set();
+    preferredDomain = null;
+    lastProbeAt = 0;
+    resetMedia();
+    setLoading(true);
+    applyVolume();
+    video.playbackRate = settings.speed || 1;
+    attachSource(current.playlist, current.episodeObj, at).then(() => {
+      startSaving();
+      notify();
+    }).catch((e) => {
+      setLoading(false);
+      showError(String(e && e.message ? e.message : e));
+    });
+  };
+  $('player-close-error').onclick = close;
+
+  seek.addEventListener('pointerdown', (e) => { dragging = true; seek.setPointerCapture(e.pointerId); seekFromEvent(e); });
+  seek.addEventListener('pointermove', (e) => { if (dragging) seekFromEvent(e); });
+  seek.addEventListener('pointerup', (e) => { dragging = false; seek.releasePointerCapture(e.pointerId); });
+
+  function toggleFullscreen() {
+    if (player.hidden) return;
+    if (!document.fullscreenElement) {
+      player.requestFullscreen().catch(() => {});
+    } else {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    const on = !!document.fullscreenElement;
+    const btn = $('btn-full');
+    setIcon(btn, on ? 'collapse' : 'expand');
+    btn.title = on ? 'Выйти из полного экрана (F)' : 'Полный экран (F)';
+    btn.setAttribute('aria-label', btn.title);
+  });
+
+  function close() {
+    saveProgress(true);
+    clearInterval(saveTimer);
+    clearTimeout(hideTimer);
+    clearTimeout(cursorTimer);
+    clearTimeout(toastTimer);
+    clearStallWatchdog();
+    escArmedAt = 0;
+    toastEl.hidden = true;
+    closePanel();
+    clearTimeout(hideTimer);
+    resetMedia();
+    player.hidden = true;
+    player.classList.remove('idle');
+    player.classList.remove('cursor-hidden');
+    chromeHover = false;
+    errorBox.hidden = true;
+    document.body.style.overflow = '';
+    [$('titlebar'), $('app')].forEach((el) => { if (el) el.inert = false; });
+    if (lastFocus && lastFocus.isConnected) lastFocus.focus({ preventScroll: true });
+    lastFocus = null;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    setIcon($('btn-full'), 'expand');
+    current = null;
+    seriesEpisodes = [];
+    currentIndex = -1;
+    pendingSeek = 0;
+    fallbackTried = false;
+    networkRetries = 0;
+    activeUrl = '';
+    triedDomains = new Set();
+    notify();
+    if (typeof window.LiftPlayer.onClose === 'function') window.LiftPlayer.onClose();
+  }
+
+  /* Esc never drops straight to the catalog: it closes the panel, then hides
+     the controls. A second Esc within a second leaves the player. */
+  function handleEscape() {
+    if (!errorBox.hidden) { close(); return; }
+    if (panelOpen) { closePanel(); escArmedAt = Date.now(); return; }
+    const now = Date.now();
+    if (escArmedAt && now - escArmedAt < 900) { escArmedAt = 0; close(); return; }
+    escArmedAt = now;
+    hideUi();
+  }
+
+  function isTypingTarget(target) {
+    if (!target || target.isContentEditable) return true;
+    const tag = target.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      const type = String(target.type || 'text').toLowerCase();
+      return !['range', 'checkbox', 'radio', 'button', 'color'].includes(type);
+    }
+    return false;
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (player.hidden) return;
+    lastKeyAt = Date.now();
+    const k = e.key;
+    if (k === 'Escape') { e.preventDefault(); handleEscape(); return; }
+    const target = e.target;
+    if (isTypingTarget(target)) return;
+    if (k === ' ' || k === 'Spacebar' || k === 'k' || k === 'K') {
+      /* Space belongs to playback, even when the last click left a control
+         focused. Preventing the default stops that button from activating. */
+      e.preventDefault();
+      e.stopPropagation();
+      if (target && target.tagName === 'BUTTON') target.blur();
+      togglePlay();
+    }
+    else if (k === 'ArrowLeft') { e.preventDefault(); seekBy(-1); }
+    else if (k === 'ArrowRight') { e.preventDefault(); seekBy(1); }
+    else if (k === 'ArrowUp') { e.preventDefault(); setVolume(video.volume + 0.05); }
+    else if (k === 'ArrowDown') { e.preventDefault(); setVolume(video.volume - 0.05); }
+    else if (k === 'm' || k === 'M') { toggleMute(); }
+    else if (k === 'f' || k === 'F') { toggleFullscreen(); }
+    else if (k === 'c' || k === 'C') { openPanel('subs', 'key-c'); }
+    else if (k === 'n' && e.shiftKey) { nextEpisode(); }
+    else if (k === 'p' && e.shiftKey) { prevEpisode(); }
+    /* Keys act on playback only. They must never wake the controls: while the
+       chrome is hidden it stays hidden until a click or a pointer on it. */
+  });
+
+  /* Some browsers activate a focused button on keyup. Keeping the keyup
+     default suppressed guarantees Space can never double as a button press. */
+  document.addEventListener('keyup', (e) => {
+    if (player.hidden || isTypingTarget(e.target)) return;
+    if (e.key === ' ' || e.key === 'Spacebar') e.preventDefault();
+  });
+
+  /* ----------------------------------------------------------------- init */
+
+  function init() {
+    const s = (window.LiftStore && window.LiftStore.settings()) || {};
+    settings = s;
+    applyVolume();
+    applyColorGrade();
+    applyEqualizer();
+    applySubtitleStyle();
+    applyVideoFit();
+    video.playbackRate = s.speed || 1;
+    setPill($('btn-speed'), (s.speed || 1) + 'x');
+    setIcon($('btn-full'), 'expand');
+    toastEl.hidden = true;
+  }
+
+  function flush() {
+    if (!player.hidden) saveProgress(true);
+  }
+
+  window.addEventListener('pagehide', flush);
+
+  window.LiftPlayer = {
+    open,
+    close,
+    init,
+    flush,
+    isOpen: () => !player.hidden,
+    setSettings: (s) => {
+      settings = s;
+      applyColorGrade();
+      applyEqualizer();
+      applySubtitleStyle();
+      applyVideoFit();
+    },
+    debug: () => ({
+      current: current ? { id: current.meta.id, season: current.season, episode: current.episode } : null,
+      video: { paused: video.paused, ct: video.currentTime, dur: video.duration, w: video.videoWidth, h: video.videoHeight, ready: video.readyState, net: video.networkState, err: video.error && video.error.code },
+      hls: hls ? { url: hls.url, levels: (hls.levels || []).length, audio: (hls.audioTracks || []).length, media: !!hls.media, lastError: lastHlsError } : null,
+      dash: !!dash,
+      subtitles: subtitles.length
+    }),
+    onUpdate: null,
+    onClose: null
+  };
+})();
