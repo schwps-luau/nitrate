@@ -41,13 +41,16 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 ### Релизы
 
 Готовые сборки публикуются в [GitHub Releases](https://github.com/schwps-luau/nitrate/releases):
-установщик `Nitrate Setup <версия>.exe` и portable `Nitrate <версия>.exe`. Исходники и `dist/`
-в репозиторий не попадают — установщики прикладываются к релизу.
+установщик `Nitrate-Setup-<версия>.exe` и portable `Nitrate-<версия>.exe`. Исходники и `dist/`
+в репозиторий не попадают — установщики прикладываются к релизу. GitHub заменяет пробелы
+в именах файлов, поэтому перед загрузкой сборки копируются с дефисами.
 
 ```powershell
-# после npm run dist и смены версии в package.json
-gh release create v0.5.3 "dist/Nitrate Setup 0.5.3.exe" "dist/Nitrate 0.5.3.exe" `
-  --title "Nitrate 0.5.3" --notes-file RELEASE_NOTES.md
+$v = '0.5.3'
+Copy-Item "dist/Nitrate Setup $v.exe" "dist/Nitrate-Setup-$v.exe"
+Copy-Item "dist/Nitrate $v.exe" "dist/Nitrate-$v.exe"
+gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `
+  "dist/Nitrate-Setup-$v.exe" "dist/Nitrate-$v.exe"
 ```
 
 ## Возможности
