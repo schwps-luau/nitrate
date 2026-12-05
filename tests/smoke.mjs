@@ -539,11 +539,11 @@ await check('вкладка «Актёры» показывает только �
     });
     const vanPelt = (items || []).find((x) => x.role === 'Grace Van Pelt');
     const photos = (items || []).filter((x) => x.photo).length;
-    /* S6E9: IMDb still bills «Grace Van Pelt», but in the story she is already
+    /* S6E12: IMDb still bills «Grace Van Pelt», but in the story she is already
        married and the panel must say «Grace Rigsby». */
     const s6 = await window.LiftCast.episodeCast({
       id: '454', title: 'Менталист', originName: 'The Mentalist', year: 2008,
-      isSeries: true, season: 6, episode: 9, actors: []
+      isSeries: true, season: 6, episode: 12, actors: []
     });
     const grace6 = (s6 || []).find((x) => /Ригетти/.test(x.name || '') || /Righetti/.test(x.name || ''));
     /* A throwaway id keeps the real progress of title 454 untouched. */
@@ -584,14 +584,14 @@ await check('вкладка «Актёры» показывает только �
   assert(!r.error, r.error || '');
   assert(r.tabs.includes('Актёры'), 'нет вкладки: ' + r.tabs.join(', '));
   assert(r.total >= 10 && r.total <= 80, 'актёров в серии: ' + r.total);
-  assert(r.vanPelt && r.vanPelt.role === 'Grace Van Pelt', 'Грейс в S5E5: ' + JSON.stringify(r.vanPelt));
-  assert(r.grace6 === 'Grace Rigsby', 'роль Грейс в S6E9: ' + r.grace6);
-  assert(r.s6total >= 10, 'актёров в S6E9: ' + r.s6total);
+  assert(!r.vanPelt, 'Грейс не должна быть в S5E5 (нет экранного времени): ' + JSON.stringify(r.vanPelt));
+  assert(r.grace6 === 'Grace Rigsby', 'роль Грейс в S6E12: ' + r.grace6);
+  assert(r.s6total >= 10, 'актёров в S6E12: ' + r.s6total);
   assert(r.photos / r.total >= 0.7, `с портретом ${r.photos} из ${r.total}`);
   assert(/В серии/.test(r.head), 'заголовок: ' + r.head);
   assert(r.rows > 0 && /Patrick Jane/.test(r.firstRole), 'первая роль: ' + r.firstRole);
   assert(r.closed, 'плеер не закрылся');
-  return `${r.total} актёров, ${r.photos} с портретом, S6E9 — «${r.grace6}»`;
+  return `${r.total} актёров, ${r.photos} с портретом, S6E12 — «${r.grace6}»`;
 });
 
 await check('цвет субтитров применяется к living-стилю', async () => {

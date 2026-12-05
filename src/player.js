@@ -231,6 +231,10 @@
   }
 
   function episodeWatched(item) {
+    if (current && window.LiftStore && typeof window.LiftStore.watchedFlag === 'function') {
+      const flag = window.LiftStore.watchedFlag(current.meta.id, item.season, item.episode);
+      if (flag !== null && flag !== undefined) return flag;
+    }
     const p = storedEpisodeProgress(item);
     if (!p) return false;
     const position = Number(p.position) || 0;
@@ -594,9 +598,9 @@
         /* Ride out CDN hiccups with a deeper forward buffer instead of
            stalling in the middle of a scene. */
         maxBufferLength: 60,
-        maxMaxBufferLength: 120,
-        maxBufferSize: 120 * 1000 * 1000,
-        backBufferLength: 60,
+        maxMaxBufferLength: 60,
+        maxBufferSize: 60 * 1000 * 1000,
+        backBufferLength: 30,
         maxBufferHole: 0.5,
         startFragPrefetch: true,
         manifestLoadingMaxRetry: 6,
@@ -825,26 +829,17 @@
 
   const COLOR_PRESETS = [
     ['off', 'Выкл', { brightness: 1, contrast: 1, saturation: 1, hue: 0 }],
-    ['cinema', 'Кино', { brightness: 1.04, contrast: 1.12, saturation: 1.08, hue: -4 }],
-    ['warm', 'Тёплый', { brightness: 1.05, contrast: 1.04, saturation: 1.14, hue: 6 }],
-    ['cool', 'Холодный', { brightness: 1.02, contrast: 1.06, saturation: .94, hue: -9 }],
-    ['punch', 'Контраст', { brightness: 1.02, contrast: 1.28, saturation: 1.18, hue: 0 }],
-    ['night', 'Ночь', { brightness: .84, contrast: 1.1, saturation: .9, hue: -2 }],
-    ['film', 'Плёнка', { brightness: 1.03, contrast: 1.06, saturation: .92, hue: 8 }],
-    ['noir', 'Нуар', { brightness: .96, contrast: 1.24, saturation: 0, hue: 0 }],
-    ['vivid', 'Сочный', { brightness: 1.04, contrast: 1.14, saturation: 1.32, hue: 0 }],
-    ['faded', 'Выцветший', { brightness: 1.07, contrast: .88, saturation: .78, hue: 2 }],
-    ['sunset', 'Закат', { brightness: 1.06, contrast: 1.06, saturation: 1.2, hue: 12 }],
-    ['arctic', 'Арктика', { brightness: 1.04, contrast: 1.08, saturation: .86, hue: -14 }],
-    ['horror', 'Хоррор', { brightness: .82, contrast: 1.3, saturation: .82, hue: -10 }],
-    ['anime', 'Аниме', { brightness: 1.05, contrast: 1.1, saturation: 1.26, hue: -2 }],
-    ['soft', 'Мягкий', { brightness: 1.05, contrast: .94, saturation: 1.02, hue: 0 }]
+    ['light', 'Светлый', { brightness: 1.07, contrast: .97, saturation: 1.03, hue: 0 }],
+    ['tender', 'Нежный', { brightness: 1.04, contrast: .96, saturation: 1.04, hue: 6 }],
+    ['soft', 'Мягкий', { brightness: 1.03, contrast: .93, saturation: .97, hue: 0 }],
+    ['cinema', 'Кино', { brightness: 1.02, contrast: 1.09, saturation: 1.06, hue: -4 }],
+    ['night', 'Ночь', { brightness: .87, contrast: 1.07, saturation: .93, hue: -2 }]
   ];
 
   const COLOR_KEYS = [
-    ['brightness', 'Яркость', .6, 1.5, .005, (v) => (Math.round(v * 1000) / 10) + '%'],
-    ['contrast', 'Контраст', .6, 1.5, .005, (v) => (Math.round(v * 1000) / 10) + '%'],
-    ['saturation', 'Насыщенность', 0, 2, .005, (v) => (Math.round(v * 1000) / 10) + '%'],
+    ['brightness', 'Яркость', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
+    ['contrast', 'Контраст', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
+    ['saturation', 'Насыщенность', 0, 2, .01, (v) => Math.round(v * 100) + '%'],
     ['hue', 'Оттенок', -180, 180, 1, (v) => Math.round(v) + '°']
   ];
 
@@ -852,17 +847,12 @@
   const EQ_LABELS = ['60', '230', '910', '3.6k', '14k'];
   const EQ_PRESETS = [
     ['off', 'Выкл', [0, 0, 0, 0, 0]],
-    ['cinema', 'Кино', [4, 2, 0, 1, 3]],
-    ['music', 'Музыка', [3, 1, -1, 2, 4]],
-    ['voice', 'Голос', [-2, 0, 4, 3, -1]],
-    ['bass', 'Бас', [8, 5, 1, 0, -1]],
-    ['treble', 'Верх', [-1, 0, 1, 4, 6]],
-    ['loud', 'Громче', [6, 3, 0, 2, 3]],
-    ['rock', 'Рок', [5, 2, -2, 3, 4]],
-    ['jazz', 'Джаз', [4, 2, 0, 2, 3]],
-    ['acoustic', 'Акустика', [3, 1, 1, 2, 2]],
-    ['podcast', 'Подкаст', [-3, 0, 5, 2, -2]],
-    ['night', 'Ночь', [3, 2, 0, -3, -5]]
+    ['light', 'Светлый', [1, 1, 0, 2, 3]],
+    ['tender', 'Нежный', [1, 0, 1, 1, 1]],
+    ['soft', 'Мягкий', [2, 1, 0, -1, -2]],
+    ['high', 'Высокие', [-1, 0, 1, 3, 5]],
+    ['low', 'Низкие', [6, 4, 1, 0, -1]],
+    ['voice', 'Чувствительный', [-2, 0, 4, 3, -1]]
   ];
 
   let audioCtx = null;
@@ -1375,7 +1365,25 @@
       }).join('');
 
     const speed = Number(video.playbackRate) || 1;
-    const speedPct = ((speed - 0.25) / 2.75) * 100;
+    const SPEED_MIN = 0.2;
+    const SPEED_MID = 1;
+    const SPEED_MAX = 3;
+    const speedToPct = (v) => {
+      const x = Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
+      return x <= SPEED_MID
+        ? ((x - SPEED_MIN) / (SPEED_MID - SPEED_MIN)) * 50
+        : 50 + ((x - SPEED_MID) / (SPEED_MAX - SPEED_MID)) * 50;
+    };
+    const pctToSpeed = (p) => {
+      const x = Math.max(0, Math.min(100, p));
+      return x <= 50
+        ? SPEED_MIN + (x / 50) * (SPEED_MID - SPEED_MIN)
+        : SPEED_MID + ((x - 50) / 50) * (SPEED_MAX - SPEED_MID);
+    };
+    const fmtSpeed = (v) => {
+      const r = Math.round(v * 10) / 10;
+      return String(r).replace('.', ',') + 'x';
+    };
 
     const fit = String(settings.videoFit || 'contain');
     const FIT_MODES = [
@@ -1405,14 +1413,18 @@
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Качество</span><em>' + (autoActive ? 'авто' : 'выбрано') + '</em></div>' +
         '<div class="chips">' + qualityChips + '</div>' +
-        '<div class="buf-line" id="buf-line">Буфер: <b>—</b></div>' +
+        '<div class="buf" id="buf-line">' +
+          '<div class="buf-top"><span>Буфер</span><b id="buf-end">—</b></div>' +
+          '<div class="buf-bar"><i id="buf-fill"></i></div>' +
+          '<div class="buf-meta" id="buf-meta">загрузка</div>' +
+        '</div>' +
       '</div>' +
       '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Скорость</span><em id="speed-val">' + speed.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + 'x</em></div>' +
+        '<div class="panel-section-head"><span>Скорость</span></div>' +
         '<div class="panel-slider speed-slider">' +
-          '<input id="speed-range" type="range" min="0.25" max="3" step="0.05" value="' + speed + '" aria-label="Скорость воспроизведения" />' +
+          '<input id="speed-range" type="range" min="0" max="100" step="1" value="' + speedToPct(speed) + '" aria-label="Скорость воспроизведения" />' +
           '<div class="speed-marks">' +
-            [0.5, 1, 2].map((v) => '<span style="left:' + (((v - 0.25) / 2.75) * 100) + '%">' + v + 'x</span>').join('') +
+            '<span style="left:0%">0.2x</span><span style="left:50%">1x</span><span style="left:100%">3x</span>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -1435,9 +1447,20 @@
     panelBody.querySelectorAll('[data-q]').forEach((btn) => {
       btn.onclick = () => {
         if (!hls) return;
-        hls.currentLevel = btn.dataset.q === 'auto' ? -1 : Number(btn.dataset.q);
+        const q = btn.dataset.q;
+        if (q === 'auto') {
+          hls.nextLevel = -1;
+        } else {
+          const target = Number(q);
+          const cur = hls.levels && hls.levels[hls.currentLevel];
+          const next = hls.levels && hls.levels[target];
+          /* Dropping quality takes effect at once; raising it waits for the
+             next fragment so the current one is never flushed mid-scene. */
+          if (cur && next && next.height && cur.height && next.height < cur.height) hls.currentLevel = target;
+          else hls.nextLevel = target;
+        }
+        panelBody.querySelectorAll('[data-q]').forEach((c) => c.classList.toggle('active', c === btn));
         renderQualityLabel();
-        renderPanel();
       };
     });
 
@@ -1445,10 +1468,10 @@
     if (speedRange) {
       const out = panelBody.querySelector('#speed-val');
       speedRange.oninput = () => {
-        const value = Number(speedRange.value);
+        const value = Math.round(pctToSpeed(Number(speedRange.value)) * 100) / 100;
         video.playbackRate = value;
         settings.speed = value;
-        if (out) out.textContent = value.toFixed(2).replace(/0$/, '').replace(/\.$/, '') + 'x';
+        if (out) out.textContent = fmtSpeed(value);
         clearTimeout(speedSaveTimer);
         speedSaveTimer = setTimeout(() => {
           if (window.LiftStore) window.LiftStore.patchSettings({ speed: value });
@@ -1456,26 +1479,40 @@
       };
     }
 
-    /* Live buffer health: how many seconds are downloaded ahead of the
-       playhead and which rendition is playing right now. */
+    /* Buffer health: where the downloaded window ends, plus the rendition. */
     clearInterval(bufferTimer);
     const bufLine = panelBody.querySelector('#buf-line');
+    const bufEnd = panelBody.querySelector('#buf-end');
+    const bufFill = panelBody.querySelector('#buf-fill');
+    const bufMeta = panelBody.querySelector('#buf-meta');
+    const tc = (sec) => {
+      const v = Math.max(0, Math.floor(Number(sec) || 0));
+      const h = Math.floor(v / 3600);
+      const m = Math.floor((v % 3600) / 60);
+      const s = v % 60;
+      return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(s).padStart(2, '0');
+    };
     const paintBuffer = () => {
       if (!bufLine || bufLine.isConnected === false) { clearInterval(bufferTimer); bufferTimer = 0; return; }
       const t = Number(video.currentTime) || 0;
-      let ahead = 0;
+      let end = 0;
       try {
         for (let i = 0; i < video.buffered.length; i++) {
           const s = video.buffered.start(i);
           const e = video.buffered.end(i);
-          if (s <= t + 0.3 && e >= t) ahead = Math.max(ahead, e - t);
+          if (s <= t + 0.5 && e >= t) end = Math.max(end, e);
         }
+        if (!end) for (let i = 0; i < video.buffered.length; i++) end = Math.max(end, video.buffered.end(i));
       } catch {}
+      const ahead = Math.max(0, end - t);
       const level = hls && hls.levels && hls.currentLevel >= 0 ? hls.levels[hls.currentLevel] : null;
       const q = level && level.height ? level.height + 'p' : '—';
-      const cls = ahead > 20 ? 'good' : ahead > 6 ? 'ok' : 'low';
-      bufLine.className = 'buf-line ' + cls;
-      bufLine.innerHTML = 'Буфер: <b>' + (ahead > 0 ? ahead.toFixed(0) + ' с' : 'загрузка') + '</b><span>' + q + (hls && hls.autoLevelEnabled ? ' · авто' : '') + '</span>';
+      const cls = ahead > 40 ? 'good' : ahead > 12 ? 'ok' : 'low';
+      bufLine.className = 'buf ' + cls;
+      if (bufEnd) bufEnd.textContent = end > 0 ? tc(end) : '—';
+      if (bufFill) bufFill.style.width = Math.max(2, Math.min(100, (ahead / 60) * 100)) + '%';
+      if (bufMeta) bufMeta.textContent = q + (hls && hls.autoLevelEnabled ? ' · авто' : ' · выбрано') +
+        (end > 0 ? ' · ' + Math.round(ahead) + ' с вперёд' : '');
     };
     paintBuffer();
     bufferTimer = setInterval(paintBuffer, 1000);
@@ -1665,8 +1702,8 @@
       subtitleOutline: (v) => v + '%',
       subtitleWidth: (v) => v + '%',
       subtitlePosPct: (v) => v + '%',
-      subtitleLine: (v) => Number(v).toFixed(2) + '×',
-      subtitleDelay: (v) => (v > 0 ? '+' : '') + Number(v).toFixed(1) + ' с'
+      subtitleLine: (v) => Math.round(Number(v) * 100) + '%',
+      subtitleDelay: (v) => (v > 0 ? '+' : '') + Math.round(Number(v) * 1000) + ' мс'
     };
     const audioName = currentAudioLabel();
     const dubMatched = !!dub && subtitles.some((sub) => String(sub.name || '').toLowerCase().includes(dub));
@@ -1895,12 +1932,16 @@
       const watched = episodeWatched(item);
       const title = episodeTitle(item);
       const label = item.obj.episode_label || item.episode;
-      return '<button class="panel-row' + (active ? ' active' : '') + (watched ? ' watched' : '') + '" data-ep="' + i + '">' +
+      return '<div class="panel-row' + (active ? ' active' : '') + (watched ? ' watched' : '') + '" data-ep="' + i + '" role="button" tabindex="0">' +
         '<span class="row-main"><span>' + esc(title || 'Серия ' + label) + '</span>' +
           '<small>Серия ' + esc(label) + (item.obj.duration ? ' · ' + Math.round(item.obj.duration / 60) + ' мин' : '') + '</small>' +
         '</span>' +
-        (active || watched ? '<svg class="icon sm' + (active ? '' : ' watched-mark') + '"><use href="#i-check"/></svg>' : '') +
-        '</button>';
+        '<span class="ep-mark' + (watched ? ' on' : '') + '" data-ep-mark="' + i + '" role="button" tabindex="0" ' +
+          'title="' + (watched ? 'Отметить непросмотренной' : 'Отметить просмотренной') + '" ' +
+          'aria-label="' + (watched ? 'Отметить непросмотренной' : 'Отметить просмотренной') + '">' +
+          '<svg class="icon sm"><use href="#i-check"/></svg>' +
+        '</span>' +
+        '</div>';
     }).join('');
 
     const seasonChips = '<div class="chips">' + seasons.map((n) =>
@@ -1926,10 +1967,28 @@
     });
 
     panelBody.querySelectorAll('[data-ep]').forEach((btn) => {
-      btn.onclick = () => {
+      const play = () => {
         const item = seriesEpisodes[Number(btn.dataset.ep)];
         closePanel();
         playEpisode(item);
+      };
+      btn.onclick = play;
+      btn.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); play(); }
+      };
+    });
+
+    panelBody.querySelectorAll('[data-ep-mark]').forEach((mark) => {
+      mark.onclick = (e) => {
+        e.stopPropagation();
+        const item = seriesEpisodes[Number(mark.dataset.epMark)];
+        if (!item || !current || !window.LiftStore) return;
+        const next = !episodeWatched(item);
+        window.LiftStore.setEpisodeWatched(current.meta.id, item.season, item.episode, next);
+        renderEpisodesTab();
+      };
+      mark.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); mark.click(); }
       };
     });
 

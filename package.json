@@ -1,7 +1,7 @@
 {
   "name": "nitrate-desktop",
   "productName": "Nitrate",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Nitrate для Windows",
   "main": "main.js",
   "author": "Nitrate Desktop",

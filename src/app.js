@@ -208,10 +208,10 @@
     acc.updatedAt = Date.now();
   }
 
-  function patchSettings(patch) {
+  function patchSettings(patch, options) {
     state.settings = { ...settings(), ...patch };
     saveState();
-    invalidateViews((key) => key.startsWith('#/settings'));
+    if (!options || !options.keepView) invalidateViews((key) => key.startsWith('#/settings'));
     if (window.LiftPlayer) window.LiftPlayer.setSettings(settings());
     applyTheme();
     applyNav();
@@ -250,6 +250,23 @@
     },
     progressForEpisode(id, season, episode) {
       return (state.progress || {})[id + ':' + (season ?? 0) + ':' + (episode ?? 0)] || null;
+    },
+    /* A manual mark that overrides the position-based heuristic. 1 = watched,
+       0 = explicitly unwatched, null = no opinion (fall back to progress). */
+    watchedFlag(id, season, episode) {
+      const v = (state.watched || {})[id + ':' + (season ?? 0) + ':' + (episode ?? 0)];
+      return v === 1 ? true : v === 0 ? false : null;
+    },
+    setEpisodeWatched(id, season, episode, watched) {
+      const key = id + ':' + (season ?? 0) + ':' + (episode ?? 0);
+      state.watched = state.watched || {};
+      state.watched[key] = watched ? 1 : 0;
+      if (!watched) {
+        state.progress = state.progress || {};
+        delete state.progress[key];
+      }
+      saveState();
+      invalidateViews((k) => k.startsWith('#/title') || k.startsWith('#/library') || k.startsWith('#/home'));
     },
     continueWatching() {
       /* One card per title: a series may have several episode entries, and the
@@ -2500,17 +2517,22 @@
 
   function imdbCastList(tt) {
     const cached = castCache.credits[tt];
-    if (castFresh(cached)) return Promise.resolve(cached.list);
-    return castOnce('credits', tt, () => resolveImdbCastList(tt));
+    const shape = (c) => ({ list: (c && c.list) || [], plot: (c && c.plot) || '' });
+    /* Entries written before the plot was stored cannot filter regulars who
+       are credited but never appear, so fetch those once more. */
+    if (castFresh(cached) && typeof cached.plot === 'string') return Promise.resolve(shape(cached));
+    return castOnce('credits', tt, () => resolveImdbCastList(tt)).then(shape);
   }
 
   async function resolveImdbCastList(tt) {
     const data = await imdbQuery(
-      'query { title(id: ' + gqlString(tt) + ') { credits(first: 100, filter: { categories: ["actor", "actress"] }) ' +
+      'query { title(id: ' + gqlString(tt) + ') { plot { plotText { plainText } } ' +
+      'credits(first: 100, filter: { categories: ["actor", "actress"] }) ' +
       '{ edges { node { name { id nameText { text } primaryImage { url } ' +
       'images(first: 1) { edges { node { url } } } } ... on Cast { characters { name } } } } } } }'
     );
     const conn = data && data.title && data.title.credits;
+    const plot = String((data && data.title && data.title.plot && data.title.plot.plotText && data.title.plot.plotText.plainText) || '');
     const list = [];
     const seen = new Set();
     for (const edge of (conn && conn.edges) || []) {
@@ -2535,10 +2557,10 @@
         img
       });
     }
-    if (!list.length) return [];
-    castCache.credits[tt] = { at: Date.now(), list };
+    if (!list.length) return { list: [], plot };
+    castCache.credits[tt] = { at: Date.now(), list, plot };
     saveCastCache();
-    return list;
+    return { list, plot };
   }
 
   /* One SPARQL round trip for the whole episode: Russian/English labels plus
@@ -2620,6 +2642,28 @@
     return '';
   }
 
+  /* A portrait from a second verified source when IMDb and Wikidata both
+     come up empty. TVmaze keeps cast photos for the show's own run; Wikipedia
+     page images are the largest freely usable set. */
+  async function portraitFallback(ru, en) {
+    const q = String(en || ru || '').trim();
+    if (!q) return '';
+    const tv = await fetchJsonTimeout('https://api.tvmaze.com/search/people?q=' + encodeURIComponent(q), {}, 6000).catch(() => null);
+    const hit = Array.isArray(tv) ? tv.find((x) => x && x.person && x.person.image) : null;
+    if (hit) return hit.person.image.original || hit.person.image.medium || '';
+    for (const title of [ru, en].filter(Boolean)) {
+      const lang = /[а-яё]/i.test(title) ? 'ru' : 'en';
+      const url = 'https://' + lang + '.wikipedia.org/w/api.php?action=query&format=json&redirects=1' +
+        '&prop=pageimages&pithumbsize=600&titles=' + encodeURIComponent(title);
+      const data = await fetchJsonTimeout(url, {}, 6000).catch(() => null);
+      const pages = (data && data.query && data.query.pages) || {};
+      const page = Object.values(pages)[0];
+      const img = page && page.thumbnail && page.thumbnail.source;
+      if (img) return String(img).replace(/^http:/, 'https:');
+    }
+    return '';
+  }
+
   async function episodeCastFor(meta, opts) {
     const isSeries = !!opts.isSeries;
     const season = Number(opts.season) || 0;
@@ -2637,8 +2681,26 @@
       tt = hit.imdb;
     }
 
-    const credits = await imdbCastList(tt);
+    const castData = await imdbCastList(tt);
+    const credits = castData.list;
     if (!credits.length) return null;
+
+    /* IMDb credits every series regular in every episode, even when the
+       character never appears. Keep the leads (top billing) and any regular
+       whose character is named in this episode's plot; guests are always kept. */
+    const regularIds = new Set();
+    if (isSeries) {
+      const seriesData = await imdbCastList(imdb).catch(() => null);
+      (seriesData && seriesData.list || []).forEach((c) => regularIds.add(c.imdb));
+    }
+    const plotText = normName(castData.plot || '');
+    const inPlot = (values) => {
+      if (!plotText) return true;
+      const words = (values || [])
+        .flatMap((c) => normName(c).split(' '))
+        .filter((w) => w.length >= 4 && !['with', 'from', 'that', 'this'].includes(w));
+      return words.some((w) => plotText.includes(w));
+    };
 
     const nameFor = await imdbNames(credits.map((c) => c.imdb));
     const byRu = new Map();
@@ -2648,22 +2710,41 @@
     }
 
     const items = [];
-    for (const credit of credits.slice(0, CAST_ACTOR_LIMIT)) {
+    for (let index = 0; index < credits.length && items.length < CAST_ACTOR_LIMIT; index++) {
+      const credit = credits[index];
+      const renamed = castRename(imdb, season, episode, credit);
+      if (isSeries && index >= 3 && regularIds.has(credit.imdb) &&
+          !inPlot([credit.character, ...(credit.characters || []), renamed])) continue;
       const info = nameFor(credit.imdb) || {};
       const ru = String(info.ru || '').trim();
       const hit = ru ? byRu.get(normName(ru)) : null;
       const name = (hit && hit.name) || ru || String(credit.en || '').trim();
       if (!name) continue;
-      const renamed = castRename(imdb, season, episode, credit);
       items.push({
         id: hit ? String(hit.id) : '',
         name,
         role: renamed || credit.character || '',
         alias: credit.characters.slice(1).join(' / '),
         photo: (hit && (hit.avatar_url || hit.photo_url)) ||
-          String(credit.img || '') || String(info.img || '') || ''
+          String(credit.img || '') || String(info.img || '') || '',
+        _imdb: credit.imdb,
+        _en: String(credit.en || '')
       });
     }
+
+    /* Fill the remaining empty portraits from TVmaze / Wikipedia in parallel. */
+    const missing = items.filter((it) => !it.photo && it._imdb).slice(0, 8);
+    if (missing.length) {
+      await Promise.all(missing.map(async (it) => {
+        const url = await portraitFallback(it.name, it._en);
+        if (!url) return;
+        it.photo = url;
+        const rec = castCache.names[it._imdb];
+        if (rec && !rec.img) rec.img = url;
+      }));
+      saveCastCache();
+    }
+    items.forEach((it) => { delete it._imdb; delete it._en; });
     return items.length ? items : null;
   }
 
@@ -2683,14 +2764,16 @@
         .then(async (imdb) => {
           if (!imdb) return null;
           if (!opts.isSeries) {
-            const credits = await imdbCastList(imdb).catch(() => []);
+            const castData = await imdbCastList(imdb).catch(() => null);
+            const credits = (castData && castData.list) || [];
             if (credits.length) await imdbNames(credits.map((c) => c.imdb)).catch(() => null);
             return imdb;
           }
           const list = await imdbEpisodes(imdb).catch(() => []);
           const hit = list.find((x) => x.season === season && x.episode === episode);
           if (!hit) return null;
-          const credits = await imdbCastList(hit.imdb).catch(() => []);
+          const episodeData = await imdbCastList(hit.imdb).catch(() => null);
+          const credits = (episodeData && episodeData.list) || [];
           if (credits.length) await imdbNames(credits.map((c) => c.imdb)).catch(() => null);
           return hit.imdb;
         })
@@ -3038,15 +3121,36 @@
             <div class="setting-row" style="display:block">
               <div class="setting-label" style="margin-bottom:8px">Тема интерфейса</div>
               <div class="chips" id="theme-chips">
-                ${THEMES.map(([key, label, dot]) => `<button class="chip theme-chip ${(s.theme || 'graphite') === key ? 'active' : ''}" data-theme="${key}"><i class="theme-dot" style="background:${dot}"></i>${label}</button>`).join('')}
+                ${THEMES.map(([key, label, dot]) => `<button class="chip theme-chip ${!s.themeColor && (s.theme || 'graphite') === key ? 'active' : ''}" data-theme="${key}"><i class="theme-dot" style="background:${dot}"></i>${label}</button>`).join('')}
+                <button class="chip theme-chip ${s.themeColor ? 'active' : ''}" data-theme-custom><i class="theme-dot" style="background:${esc(s.themeColor || '#39404c')}"></i>Свой цвет</button>
               </div>
-            </div>
-            <div class="setting-row" style="display:block">
-              <div class="setting-label" style="margin-bottom:8px">Свой цвет акцента</div>
-              <div class="accent-row">
-                <input id="set-accent" type="color" value="${esc(s.accent || '#f4f5f7')}" aria-label="Цвет акцента">
-                <span class="setting-value">Полоса прогресса, переключатели и активные кнопки</span>
-                <button class="btn small" data-accent-reset>Сбросить</button>
+              <div class="theme-picker" id="theme-picker" hidden>
+                <div class="theme-picker-head">
+                  <span class="theme-picker-preview" id="theme-preview"></span>
+                  <div>
+                    <div class="setting-label">Своя тема</div>
+                    <div class="theme-picker-hex" id="theme-hex">${esc(s.themeColor || '#39404c')}</div>
+                  </div>
+                </div>
+                <div class="panel-slider">
+                  <label for="theme-hue">Оттенок</label>
+                  <output id="theme-hue-val">210°</output>
+                  <input id="theme-hue" type="range" min="0" max="360" step="1" value="210">
+                </div>
+                <div class="panel-slider">
+                  <label for="theme-sat">Насыщенность</label>
+                  <output id="theme-sat-val">28%</output>
+                  <input id="theme-sat" type="range" min="0" max="100" step="1" value="28">
+                </div>
+                <div class="panel-slider">
+                  <label for="theme-depth">Глубина</label>
+                  <output id="theme-depth-val">100%</output>
+                  <input id="theme-depth" type="range" min="60" max="160" step="5" value="100">
+                </div>
+                <div class="theme-picker-foot">
+                  <span>Цвет применяется ко всему интерфейсу</span>
+                  <button class="btn small" data-theme-reset>Сбросить</button>
+                </div>
               </div>
             </div>
             <div class="setting-row" style="display:block">
@@ -3137,14 +3241,63 @@
     };
 
     const themeChips = document.getElementById('theme-chips');
+    const themePicker = document.getElementById('theme-picker');
+    const seed = hexToHsl(s.themeColor || '#39404c') || [210, 26, 26];
+    const themeState = {
+      h: Math.round(seed[0]),
+      s: Math.round(seed[1]),
+      depth: Number(s.themeDepth ?? 100)
+    };
+    const paintThemePicker = (save) => {
+      const hex = hslToHex(themeState.h, themeState.s, 55);
+      const preview = document.getElementById('theme-preview');
+      if (preview) preview.style.background = hex;
+      const hueVal = document.getElementById('theme-hue-val');
+      const satVal = document.getElementById('theme-sat-val');
+      const depthVal = document.getElementById('theme-depth-val');
+      const hexEl = document.getElementById('theme-hex');
+      if (hueVal) hueVal.textContent = themeState.h + '°';
+      if (satVal) satVal.textContent = themeState.s + '%';
+      if (depthVal) depthVal.textContent = themeState.depth + '%';
+      if (hexEl) hexEl.textContent = hex;
+      const customChip = themeChips && themeChips.querySelector('[data-theme-custom]');
+      if (customChip) {
+        const dot = customChip.querySelector('.theme-dot');
+        if (dot) dot.style.background = hex;
+      }
+      if (save) patchSettings({ theme: 'custom', themeColor: hex, themeDepth: themeState.depth }, { keepView: true });
+    };
     if (themeChips) {
       themeChips.querySelectorAll('[data-theme]').forEach((btn) => {
         btn.onclick = () => {
-          patchSettings({ theme: btn.dataset.theme });
+          patchSettings({ theme: btn.dataset.theme, themeColor: '' });
+          if (themePicker) themePicker.hidden = true;
           themeChips.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === btn));
         };
       });
+      const customBtn = themeChips.querySelector('[data-theme-custom]');
+      if (customBtn) customBtn.onclick = () => {
+        if (themePicker) themePicker.hidden = !themePicker.hidden;
+        themeChips.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === customBtn));
+        paintThemePicker(true);
+      };
     }
+    ['theme-hue', 'theme-sat', 'theme-depth'].forEach((id) => {
+      const input = document.getElementById(id);
+      if (!input) return;
+      input.oninput = () => {
+        if (id === 'theme-hue') themeState.h = Number(input.value);
+        else if (id === 'theme-sat') themeState.s = Number(input.value);
+        else themeState.depth = Number(input.value);
+        paintThemePicker(true);
+      };
+    });
+    const themeReset = document.querySelector('[data-theme-reset]');
+    if (themeReset) themeReset.onclick = () => {
+      patchSettings({ theme: 'graphite', themeColor: '', themeDepth: 100 });
+      if (themePicker) themePicker.hidden = true;
+    };
+    paintThemePicker(false);
     const bgChips = document.getElementById('bgeffect-chips');
     if (bgChips) {
       bgChips.querySelectorAll('[data-bgeffect]').forEach((btn) => {
@@ -3156,21 +3309,6 @@
     }
     const bgRange = document.getElementById('set-bgintensity');
     if (bgRange) bgRange.oninput = () => patchSettings({ bgIntensity: Number(bgRange.value) });
-
-    const accent = document.getElementById('set-accent');
-    if (accent) {
-      let accentTimer = null;
-      accent.oninput = () => {
-        clearTimeout(accentTimer);
-        accentTimer = setTimeout(() => patchSettings({ accent: accent.value }), 90);
-      };
-    }
-    const accentReset = document.querySelector('[data-accent-reset]');
-    if (accentReset) accentReset.onclick = () => {
-      const input = document.getElementById('set-accent');
-      if (input) input.value = '#f4f5f7';
-      patchSettings({ accent: '' });
-    };
 
     const accStatus = document.getElementById('acc-status');
     const accCode = document.getElementById('acc-code');
@@ -3895,7 +4033,7 @@
   ];
   const BG_EFFECTS = [
     ['none', 'Без фона'],
-    ['triangles', 'Треугольники'],
+    ['triangles', 'Геометрия'],
     ['grid', 'Сетка'],
     ['dots', 'Точки'],
     ['waves', 'Волны'],
@@ -3907,27 +4045,78 @@
 
   function applyTheme() {
     const t = settings().theme;
-    document.documentElement.setAttribute('data-theme', THEMES.some(([k]) => k === t) ? t : 'graphite');
-    applyAccent();
+    const color = String(settings().themeColor || '');
+    const custom = /^#[0-9a-f]{6}$/i.test(color);
+    document.documentElement.setAttribute('data-theme', custom ? 'custom' : (THEMES.some(([k]) => k === t) ? t : 'graphite'));
+    applyThemeColor(custom ? color : '');
   }
 
-  /* A manual accent colour, used for progress, switches and active chips.
-     Kept as a CSS variable so every theme picks it up without extra rules. */
-  function applyAccent() {
-    const root = document.documentElement;
-    const hex = String(settings().accent || '');
-    if (!/^#[0-9a-f]{6}$/i.test(hex)) {
-      root.style.removeProperty('--accent');
-      root.style.removeProperty('--accent-soft');
-      root.style.removeProperty('--hi');
-      return;
+  function hexToHsl(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    if (!m) return null;
+    const r = parseInt(m[1], 16) / 255;
+    const g = parseInt(m[2], 16) / 255;
+    const b = parseInt(m[3], 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    let h = 0;
+    let s = 0;
+    if (max !== min) {
+      const d = max - min;
+      s = l > .5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h /= 6;
     }
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    root.style.setProperty('--accent', hex);
-    root.style.setProperty('--accent-soft', 'rgba(' + r + ', ' + g + ', ' + b + ', .24)');
-    root.style.setProperty('--hi', hex);
+    return [h * 360, s * 100, l * 100];
+  }
+
+  function hslToHex(h, s, l) {
+    h = ((Number(h) % 360) + 360) % 360 / 360;
+    s = Math.max(0, Math.min(100, Number(s))) / 100;
+    l = Math.max(0, Math.min(100, Number(l))) / 100;
+    if (!s) {
+      const v = Math.round(l * 255);
+      return '#' + [v, v, v].map((x) => x.toString(16).padStart(2, '0')).join('');
+    }
+    const q = l < .5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue = (t) => {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    return '#' + [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)]
+      .map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+  }
+
+  /* A custom interface theme is the picked colour turned into a full dark
+     palette: the colour sets the hue, the app keeps its own contrast ramp. */
+  function applyThemeColor(hex) {
+    const root = document.documentElement;
+    const keys = ['--bg', '--bg-deep', '--surface', '--surface-2', '--surface-3', '--line', '--line-2', '--text', '--text-2', '--text-3'];
+    if (!hex) { keys.forEach((k) => root.style.removeProperty(k)); return; }
+    const hsl = hexToHsl(hex);
+    if (!hsl) return;
+    const depth = Math.max(60, Math.min(160, Number(settings().themeDepth ?? 100))) / 100;
+    const h = hsl[0].toFixed(0);
+    const sat = Math.min(26, Math.max(6, hsl[1] * 0.34));
+    const hslStr = (s, l) => 'hsl(' + h + ', ' + s.toFixed(1) + '%, ' + (l * depth).toFixed(1) + '%)';
+    root.style.setProperty('--bg', hslStr(sat * 0.55, 4.2));
+    root.style.setProperty('--bg-deep', hslStr(sat * 0.55, 2.8));
+    root.style.setProperty('--surface', hslStr(sat * 0.8, 6.6));
+    root.style.setProperty('--surface-2', hslStr(sat, 8.8));
+    root.style.setProperty('--surface-3', hslStr(sat, 12.2));
+    root.style.setProperty('--line', 'hsla(' + h + ', ' + sat.toFixed(0) + '%, 92%, .07)');
+    root.style.setProperty('--line-2', 'hsla(' + h + ', ' + sat.toFixed(0) + '%, 92%, .14)');
+    root.style.setProperty('--text', hslStr(Math.min(10, sat * 0.3), 95));
+    root.style.setProperty('--text-2', hslStr(Math.min(12, sat * 0.36), 66));
+    root.style.setProperty('--text-3', hslStr(Math.min(12, sat * 0.36), 47));
   }
 
   const bgfx = document.getElementById('bgfx');
