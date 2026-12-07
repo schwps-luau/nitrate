@@ -2383,17 +2383,6 @@
     }
   }
 
-  /* TVmaze sends no CORS headers, so `fetch` in the renderer cannot read it.
-     The main-process bridge can, and is limited to the portrait APIs. */
-  async function fetchJsonExternal(url, ms) {
-    if (window.lift && typeof window.lift.json === 'function') {
-      const res = await window.lift.json(url, ms);
-      if (res && res.ok) return res.data;
-      throw new Error(String((res && res.error) || 'HTTP'));
-    }
-    return fetchJsonTimeout(url, {}, ms);
-  }
-
   function normName(value) {
     return String(value || '')
       .toLowerCase()
@@ -2453,10 +2442,9 @@
      Wikidata by IMDb id) and from IMDb's own portrait images. Everything is
      cached for 30 days. */
 
-  /* v3 stores only curated IMDb portraits (primaryImage with real dimensions)
-     and fills the rest from TVmaze/Wikipedia, so gallery stills and costume
-     shots from the old cache are not reused. */
-  const CAST_CACHE_KEY = 'nitrate.castCache.v3';
+  /* v4 keeps the simple credits list (no plot filtering, no rename table) and
+     lets the main process attach year-matched, already-cropped portraits. */
+  const CAST_CACHE_KEY = 'nitrate.castCache.v4';
   const CAST_TTL = 30 * 24 * 60 * 60 * 1000;
   /* A miss is retried sooner than a hit, because IMDb and Wikidata keep
      growing while the catalogue does not. */
@@ -2480,7 +2468,7 @@
       /* Drop the previous cache format so its gallery stills never resurface. */
       localStorage.removeItem('nitrate.castCache.v2');
       const obj = JSON.parse(localStorage.getItem(CAST_CACHE_KEY) || 'null');
-      if (!obj || obj.v !== 2) return;
+      if (!obj || obj.v !== 3) return;
       for (const bucket of ['series', 'episodes', 'credits', 'names']) {
         const src = obj[bucket] || {};
         for (const key of Object.keys(src)) {
@@ -2492,7 +2480,7 @@
 
   function saveCastCache() {
     try {
-      const out = { v: 2 };
+      const out = { v: 3 };
       for (const bucket of ['series', 'episodes', 'credits', 'names']) {
         const entries = Object.entries(castCache[bucket]).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
         out[bucket] = Object.fromEntries(entries.slice(0, bucket === 'names' ? CAST_NAMES_MAX : 240));
@@ -2610,7 +2598,7 @@
       const after = cursor ? ', after: ' + gqlString(cursor) : '';
       const data = await imdbQuery(
         'query { title(id: ' + gqlString(imdb) + ') { episodes { episodes(first: 250' + after + ') ' +
-        '{ total pageInfo { hasNextPage endCursor } edges { node { id series { episodeNumber { episodeNumber seasonNumber } } } } } } } }'
+        '{ total pageInfo { hasNextPage endCursor } edges { node { id releaseDate { year } series { episodeNumber { episodeNumber seasonNumber } } } } } } } }'
       );
       const conn = data && data.title && data.title.episodes && data.title.episodes.episodes;
       if (!conn) break;
@@ -2618,7 +2606,12 @@
         const node = edge && edge.node;
         const num = node && node.series && node.series.episodeNumber;
         if (!node || !node.id || !num) continue;
-        list.push({ imdb: node.id, season: Number(num.seasonNumber), episode: Number(num.episodeNumber) });
+        list.push({
+          imdb: node.id,
+          season: Number(num.seasonNumber),
+          episode: Number(num.episodeNumber),
+          year: Number(node.releaseDate && node.releaseDate.year) || 0
+        });
       }
       const info = conn.pageInfo || {};
       if (!info.hasNextPage || !info.endCursor) break;
@@ -2632,22 +2625,19 @@
 
   function imdbCastList(tt) {
     const cached = castCache.credits[tt];
-    const shape = (c) => ({ list: (c && c.list) || [], plot: (c && c.plot) || '' });
-    /* Entries written before the plot was stored cannot filter regulars who
-       are credited but never appear, so fetch those once more. */
-    if (castFresh(cached) && typeof cached.plot === 'string') return Promise.resolve(shape(cached));
-    return castOnce('credits', tt, () => resolveImdbCastList(tt)).then(shape);
+    /* A fresh entry is simply the billing block of this episode or film. */
+    if (castFresh(cached)) return Promise.resolve(cached);
+    return castOnce('credits', tt, () => resolveImdbCastList(tt));
   }
 
   async function resolveImdbCastList(tt) {
     const data = await imdbQuery(
-      'query { title(id: ' + gqlString(tt) + ') { plot { plotText { plainText } } ' +
+      'query { title(id: ' + gqlString(tt) + ') { ' +
       'credits(first: 100, filter: { categories: ["actor", "actress"] }) ' +
       '{ edges { node { name { id nameText { text } primaryImage { url width height } } ' +
       '... on Cast { characters { name } } } } } } }'
     );
     const conn = data && data.title && data.title.credits;
-    const plot = String((data && data.title && data.title.plot && data.title.plot.plotText && data.title.plot.plotText.plainText) || '');
     const list = [];
     const seen = new Set();
     for (const edge of (conn && conn.edges) || []) {
@@ -2658,8 +2648,9 @@
       const characters = (Array.isArray(node.characters) ? node.characters : [])
         .map((c) => String((c && c.name) || '').trim())
         .filter(Boolean);
-      /* Only a curated portrait counts. A wide still or a gallery frame crops
-         badly into a round avatar, so it is skipped and the next source tried. */
+      /* Only a curated portrait counts as an instant placeholder. A wide
+         still or a gallery frame crops badly; the year-matched Getty lookup
+         in the main process usually replaces it anyway. */
       const pr = node.name.primaryImage;
       const portrait = pr && (!pr.width || !pr.height || pr.height >= pr.width * 0.9);
       list.push({
@@ -2670,10 +2661,9 @@
         img: portrait ? String(pr.url || '') : ''
       });
     }
-    if (!list.length) return { list: [], plot };
-    castCache.credits[tt] = { at: Date.now(), list, plot };
-    saveCastCache();
-    return { list, plot };
+    castCache.credits[tt] = { at: Date.now(), list };
+    if (list.length) saveCastCache();
+    return castCache.credits[tt];
   }
 
   /* One SPARQL round trip for the whole episode: Russian/English labels plus
@@ -2722,65 +2712,6 @@
     return (id) => castCache.names[id] || null;
   }
 
-  /* In-story name changes. IMDb keeps billing the name a character had when
-     the actor was first credited, so for years every episode said "Grace Van
-     Pelt" — even the ones where she is already married and called Grace
-     Rigsby. A rule applies from the episode where the new name first appears;
-     earlier episodes keep the old one. `from` may repeat in a later season for
-     characters renamed more than once. Format:
-       'tt1234567': [{ actor: 'Actor Name', from: [season, episode], role: 'New Role' }]
-     A rule can also match on the character name instead of the actor, which is
-     useful for animated shows and pseudonyms: { character: 'Old Role', ... }. */
-  const CAST_ROLE_RENAMES = {
-    /* Менталист: Грейс выходит замуж за Ригсби между 8 и 9 серией 6 сезона. */
-    tt1196946: [{ actor: 'Amanda Righetti', from: [6, 9], role: 'Grace Rigsby' }],
-    /* Офис: свадьба в «Ниагаре», вторая часть — 5 серия 6 сезона. */
-    tt0386676: [{ actor: 'Jenna Fischer', from: [6, 5], role: 'Pam Halpert' }],
-    /* Теория большого взрыва: Говард и Бернадетт женятся в финале 5 сезона. */
-    tt0898266: [{ actor: 'Melissa Rauch', from: [6, 1], role: 'Bernadette Wolowitz' }]
-  };
-
-  function castRename(seriesImdb, season, episode, credit) {
-    const rules = CAST_ROLE_RENAMES[seriesImdb];
-    if (!rules || !season) return '';
-    const actor = normName(credit.en);
-    const character = normName(credit.character);
-    for (const rule of rules) {
-      if (!rule || !rule.role) continue;
-      const matches = rule.actor ? normName(rule.actor) === actor : normName(rule.character || '') === character;
-      if (!matches) continue;
-      const from = rule.from || [0, 0];
-      if (season > from[0] || (season === from[0] && episode >= from[1])) return rule.role;
-    }
-    return '';
-  }
-
-  /* A portrait from a second verified source when IMDb and Wikidata both
-     come up empty. TVmaze keeps cast photos for the show's own run; Wikipedia
-     page images are the largest freely usable set. */
-  async function portraitFallback(ru, en) {
-    const q = String(en || ru || '').trim();
-    if (!q) return '';
-    const tv = await fetchJsonExternal('https://api.tvmaze.com/search/people?q=' + encodeURIComponent(q), 2500).catch(() => null);
-    /* Same-name strangers are common; only an exact match may supply a face. */
-    const want = normName(q);
-    const hit = Array.isArray(tv)
-      ? tv.find((x) => x && x.person && x.person.image && normName(x.person.name) === want)
-      : null;
-    if (hit) return hit.person.image.original || hit.person.image.medium || '';
-    for (const title of [ru, en].filter(Boolean)) {
-      const lang = /[а-яё]/i.test(title) ? 'ru' : 'en';
-      const url = 'https://' + lang + '.wikipedia.org/w/api.php?action=query&format=json&redirects=1' +
-        '&prop=pageimages&pithumbsize=600&titles=' + encodeURIComponent(title);
-      const data = await fetchJsonTimeout(url, {}, 6000).catch(() => null);
-      const pages = (data && data.query && data.query.pages) || {};
-      const page = Object.values(pages)[0];
-      const img = page && page.thumbnail && page.thumbnail.source;
-      if (img) return String(img).replace(/^http:/, 'https:');
-    }
-    return '';
-  }
-
   async function episodeCastFor(meta, opts) {
     const isSeries = !!opts.isSeries;
     const season = Number(opts.season) || 0;
@@ -2791,33 +2722,18 @@
     if (!imdb) return null;
 
     let tt = imdb;
+    let year = Number(meta.year) || 0;
     if (isSeries) {
       const list = await imdbEpisodes(imdb);
       const hit = list.find((x) => x.season === season && x.episode === episode);
       if (!hit) return null;
       tt = hit.imdb;
+      year = Number(hit.year) || year;
     }
 
     const castData = await imdbCastList(tt);
     const credits = castData.list;
     if (!credits.length) return null;
-
-    /* IMDb credits every series regular in every episode, even when the
-       character never appears. Keep the leads (top billing) and any regular
-       whose character is named in this episode's plot; guests are always kept. */
-    const regularIds = new Set();
-    if (isSeries) {
-      const seriesData = await imdbCastList(imdb).catch(() => null);
-      (seriesData && seriesData.list || []).forEach((c) => regularIds.add(c.imdb));
-    }
-    const plotText = normName(castData.plot || '');
-    const inPlot = (values) => {
-      if (!plotText) return true;
-      const words = (values || [])
-        .flatMap((c) => normName(c).split(' '))
-        .filter((w) => w.length >= 4 && !['with', 'from', 'that', 'this'].includes(w));
-      return words.some((w) => plotText.includes(w));
-    };
 
     const nameFor = await imdbNames(credits.map((c) => c.imdb));
     const byRu = new Map();
@@ -2828,8 +2744,8 @@
       if (ru) {
         if (!byRu.has(ru)) byRu.set(ru, actor);
         /* The catalogue keeps guests under their original name too
-           (`name_language: "en"`); matching that is what keeps their
-           Kinopoisk portrait instead of an IMDb still. */
+           (`name_language: "en"`), so the Russian label and the English
+           credit can point at the same catalogue entry. */
         if (!byEn.has(ru)) byEn.set(ru, actor);
       }
       /* Episode credits only carry English names, so the character is the
@@ -2841,57 +2757,78 @@
       }
     }
 
+    /* The billing block of the episode itself. No regular/plot filtering and
+       no rename table: whatever IMDb credits for this episode is the list,
+       and the character name is the name used in this episode. */
     const items = [];
-    for (let index = 0; index < credits.length && items.length < CAST_ACTOR_LIMIT; index++) {
-      const credit = credits[index];
-      const renamed = castRename(imdb, season, episode, credit);
-      if (isSeries && index >= 3 && regularIds.has(credit.imdb) &&
-          !inPlot([credit.character, ...(credit.characters || []), renamed])) continue;
+    for (const credit of credits) {
+      if (items.length >= CAST_ACTOR_LIMIT) break;
       const info = nameFor(credit.imdb) || {};
       const ru = String(info.ru || '').trim();
       const en = String(credit.en || '').trim();
       const hit = (en && byEn.get(normName(en))) ||
         (ru && byRu.get(normName(ru))) ||
-        [renamed, credit.character, ...(credit.characters || [])]
+        [credit.character, ...(credit.characters || [])]
           .map((value) => byChar.get(normName(value)))
           .find(Boolean) || null;
       const name = (hit && hit.name) || ru || en;
       if (!name) continue;
+      const role = String(credit.character || '').trim();
       items.push({
-        id: hit ? String(hit.id) : '',
+        key: credit.imdb || (normName(en) + '|' + normName(role)),
         name,
-        role: renamed || credit.character || '',
-        alias: credit.characters.slice(1).join(' / '),
-        /* Only the catalogue picture is trusted outright. IMDb's primary
-           image is often a scene still for a guest actor, so it is kept as
-           a last resort, after TVmaze and Wikipedia. */
-        photo: (hit && (hit.avatar_url || hit.photo_url)) || '',
-        _fallback: String(credit.img || '') || String(info.img || '') || '',
-        _imdb: credit.imdb,
-        _en: en
+        role,
+        alias: '',
+        /* The IMDb headshot is only a placeholder: the cast tab paints it at
+           once, then the main process replaces it with a year-matched Getty
+           portrait (or TMDB/IMDb) cropped to the face. */
+        photo: String(credit.img || ''),
+        imdbId: credit.imdb,
+        en,
+        year
       });
     }
+    if (!items.length) return null;
+    fillPortraits(items);
+    return items;
+  }
 
-    /* Actors the catalogue does not cover: try a clean headshot from TVmaze
-       or Wikipedia first, and only then the IMDb/Wikidata image. */
-    const missing = items.filter((it) => !it.photo && it._imdb).slice(0, 8);
-    if (missing.length) {
-      await Promise.all(missing.map(async (it) => {
-        const url = await portraitFallback(it.name, it._en);
-        if (!url) return;
-        it.photo = url;
-        const rec = castCache.names[it._imdb];
-        if (rec && !rec.img) rec.img = url;
-      }));
-      saveCastCache();
-    }
-    items.forEach((it) => {
-      if (!it.photo && it._fallback) it.photo = it._fallback;
-      delete it._fallback;
-      delete it._imdb;
-      delete it._en;
-    });
-    return items.length ? items : null;
+  /* Portraits are fetched after the list is already on screen. Each result
+     mutates the same item object the player holds and announces itself, so a
+     visible row swaps its placeholder for the cropped portrait in place. */
+  function fillPortraits(items) {
+    const list = items.filter((it) => it.imdbId || it.en);
+    if (!list.length || !window.lift || typeof window.lift.portrait !== 'function') return;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < list.length) {
+        const item = list[cursor++];
+        let out = null;
+        try {
+          out = await window.lift.portrait({
+            name: item.name,
+            en: item.en || item.name,
+            imdbId: item.imdbId,
+            year: item.year
+          });
+        } catch {
+          out = null;
+        }
+        if (!out || !out.photo) continue;
+        item.photo = out.photo;
+        item.photoSource = out.source || '';
+        item.photoYear = Number(out.year) || 0;
+        try {
+          window.dispatchEvent(new CustomEvent('lift:cast-photo', {
+            detail: { key: item.key, photo: item.photo }
+          }));
+        } catch {
+          /* a plain browser without CustomEvent is not a target here */
+        }
+      }
+    };
+    const lanes = Math.min(3, list.length);
+    for (let i = 0; i < lanes; i++) worker();
   }
 
   window.LiftCast = {

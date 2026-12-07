@@ -1,7 +1,7 @@
 {
   "name": "nitrate-desktop",
   "productName": "Nitrate",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "description": "Nitrate для Windows",
   "main": "main.js",
   "author": "Nitrate Desktop",
@@ -26,6 +26,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "portrait.js",
       "src/**/*",
       "assets/**/*"
     ],

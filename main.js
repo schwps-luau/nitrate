@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const nodeNet = require('node:net');
 const dns = require('node:dns');
+const portraits = require('./portrait');
 
 const DEFAULT_BASE = 'https://api.faphz.com';
 const KNOWN_BASES = [
@@ -442,6 +443,7 @@ function createWindow() {
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   migrateState();
+  portraits.init(app.getPath('userData'));
   await installProxy();
 
   // Media CDNs answer with permissive CORS, but make sure nothing blocks playback.
@@ -525,6 +527,18 @@ app.whenReady().then(async () => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  ipcMain.handle('cast:portrait', async (_event, payload) => {
+    const request = payload && typeof payload === 'object' ? payload : {};
+    const name = typeof request.name === 'string' ? request.name.slice(0, 160) : '';
+    if (!name) return null;
+    return portraits.portraitFor({
+      name,
+      en: typeof request.en === 'string' ? request.en.slice(0, 160) : '',
+      imdbId: typeof request.imdbId === 'string' ? request.imdbId.slice(0, 32) : '',
+      year: Number(request.year) || 0
+    });
   });
 
   ipcMain.handle('stream:probe', async (_event, urls) => {

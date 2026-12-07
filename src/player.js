@@ -2080,7 +2080,7 @@
       const alias = isEpisode && a.alias ? ' <em class="panel-cast-alias">' + esc(a.alias) + '</em>' : '';
       const eps = isEpisode ? 0 : (Number(a.episode_count) || 0);
       const photo = isEpisode ? (a.photo || '') : (a.avatar_url || a.photo_url || '');
-      return '<div class="panel-cast-item">' +
+      return '<div class="panel-cast-item"' + (isEpisode && a.key ? ' data-cast-key="' + esc(a.key) + '"' : '') + '>' +
         '<span class="panel-cast-photo">' +
           '<span class="panel-cast-initials" aria-hidden="true">' + esc(initials(name)) + '</span>' +
           (photo ? '<img src="' + esc(photo) + '" alt="" loading="lazy" decoding="async" draggable="false">' : '') +
@@ -2099,8 +2099,8 @@
       head = '<span>' + (isSeries ? 'В серии' : 'В фильме') + '</span><em>' +
         (isSeries && current ? 'S' + current.season + ' · E' + current.episode : cast.length) + '</em>';
       hint = isSeries
-        ? 'Только те, кто играл в этой серии. Роль — как персонаж зовётся в этой серии.'
-        : 'Только те, кто играл в фильме. Роль — по титрам.';
+        ? 'Все, кто указан в титрах этой серии. Роль — как в титрах.'
+        : 'Все, кто указан в титрах фильма. Роль — как в титрах.';
     } else {
       head = '<span>В ролях</span><em>' + cast.length + '</em>';
       if (!cast.length) hint = 'Для этого тайтла состав не указан.';
@@ -2673,6 +2673,37 @@
   }
 
   window.addEventListener('pagehide', flush);
+
+  /* The credits list appears at once with its placeholder portrait; the main
+     process then sends a cropped, year-matched photo one row at a time. The
+     swap happens in place so playback and scrolling are never interrupted. */
+  window.addEventListener('lift:cast-photo', (event) => {
+    const detail = (event && event.detail) || {};
+    const key = String(detail.key || '');
+    const photo = String(detail.photo || '');
+    if (!key || !photo || player.hidden) return;
+    const items = castState.phase === 'ready' && Array.isArray(castState.items) ? castState.items : [];
+    const item = items.find((entry) => entry && entry.key === key);
+    if (item) item.photo = photo;
+    let node = null;
+    panelBody.querySelectorAll('[data-cast-key]').forEach((el) => {
+      if (!node && el.getAttribute('data-cast-key') === key) node = el;
+    });
+    if (!node) return;
+    const host = node.querySelector('.panel-cast-photo');
+    if (!host) return;
+    let img = host.querySelector('img');
+    if (!img) {
+      img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.draggable = false;
+      img.addEventListener('error', () => img.remove(), { once: true });
+      host.appendChild(img);
+    }
+    if (img.getAttribute('src') !== photo) img.src = photo;
+  });
 
   window.LiftPlayer = {
     open,

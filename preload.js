@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('lift', {
       token: options.token || ''
     }),
   json: (url, timeoutMs) => ipcRenderer.invoke('json:get', { url, timeoutMs }),
+  portrait: (request) => ipcRenderer.invoke('cast:portrait', request),
   probeStreams: (urls) => ipcRenderer.invoke('stream:probe', urls),
   store: {
     get: () => ipcRenderer.invoke('store:get'),
