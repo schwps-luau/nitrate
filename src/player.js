@@ -870,7 +870,6 @@
   let eqSaveTimer = null;
   let subSaveTimer = null;
   let speedSaveTimer = null;
-  let uiSaveTimer = null;
   let bufferTimer = 0;
 
   /* Subtitle styling. The native cue renderer ignores almost everything, so the
@@ -1578,7 +1577,6 @@
       '<button class="chip' + (fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
     ).join('');
     const fitLabel = (FIT_MODES.find(([id]) => id === fit) || FIT_MODES[0])[2];
-    const uiOpacity = Math.max(0, Math.min(100, Math.round(numOr(settings.playerMenuOpacity, 0))));
 
     const presetChips = COLOR_PRESETS.map(([id, label]) =>
       '<button class="chip' + (cg.preset === id ? ' active' : '') + '" data-color="' + id + '">' + label + '</button>'
@@ -1615,14 +1613,6 @@
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Масштаб</span><em>' + fitLabel + '</em></div>' +
         '<div class="chips">' + fitChips + '</div>' +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Интерфейс</span><em>меню</em></div>' +
-        '<div class="panel-slider">' +
-          '<label for="ui-opacity">Прозрачность меню</label>' +
-          '<output id="ui-opacity-val">' + uiOpacity + '%</output>' +
-          '<input id="ui-opacity" type="range" min="0" max="100" step="1" value="' + uiOpacity + '" aria-label="Прозрачность меню" />' +
-        '</div>' +
       '</div>' +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Цветокоррекция</span><button class="panel-link" data-color-reset>Сбросить</button></div>' +
@@ -1667,21 +1657,6 @@
         clearTimeout(speedSaveTimer);
         speedSaveTimer = setTimeout(() => {
           if (window.LiftStore) window.LiftStore.patchSettings({ speed: value });
-        }, 160);
-      };
-    }
-
-    const uiRange = panelBody.querySelector('#ui-opacity');
-    if (uiRange) {
-      const out = panelBody.querySelector('#ui-opacity-val');
-      uiRange.oninput = () => {
-        const value = Math.max(0, Math.min(100, Number(uiRange.value) || 0));
-        settings.playerMenuOpacity = value;
-        if (out) out.textContent = value + '%';
-        applyPlayerOpacity();
-        clearTimeout(uiSaveTimer);
-        uiSaveTimer = setTimeout(() => {
-          if (window.LiftStore) window.LiftStore.patchSettings({ playerMenuOpacity: value });
         }, 160);
       };
     }
@@ -2356,6 +2331,23 @@
       updatedAt: now
     };
     window.LiftStore.saveProgress(progressKey(), entry);
+    /* The open «Серии» tab must not keep showing the current episode as
+       unwatched while it is already being watched. */
+    if (panelOpen && panelTab === 'episodes' && current) {
+      const row = panelBody.querySelector('.panel-row[data-ep="' + currentIndex + '"]');
+      if (row) {
+        const watchedNow = episodeWatched({ season: current.season, episode: current.episode });
+        if (row.classList.contains('watched') !== watchedNow) {
+          row.classList.toggle('watched', watchedNow);
+          const mark = row.querySelector('.ep-mark');
+          if (mark) {
+            mark.classList.toggle('on', watchedNow);
+            mark.title = watchedNow ? 'Отметить непросмотренной' : 'Отметить просмотренной';
+            mark.setAttribute('aria-label', mark.title);
+          }
+        }
+      }
+    }
     notify();
   }
 

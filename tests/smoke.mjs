@@ -59,8 +59,12 @@ const ev = async (expression) => {
   const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   if (r.result?.exceptionDetails) {
     const d = r.result.exceptionDetails;
-    throw new Error(d.exception?.description || d.text || 'исключение в странице');
+    const stack = (d.stackTrace?.callFrames || [])
+      .map((f) => `${f.functionName || '(anon)'} ${f.url}:${f.lineNumber + 1}:${f.columnNumber + 1}`)
+      .join('\n');
+    throw new Error((d.exception?.description || d.text || 'исключение в странице') + (stack ? '\n' + stack : ''));
   }
+
   return r.result?.result?.value;
 };
 
@@ -599,6 +603,62 @@ await check('вкладка «Актёры» берёт титры серии', 
   assert(r.closed, 'плеер не закрылся');
   return `${r.total} актёров, ${r.photos} с портретом, S6E12 — «${r.grace6}»`;
 });
+
+await check('просмотр сразу отмечает серию, ползунка прозрачности нет', async () => {
+  const r = await ev(`(async () => {
+    /* A real title page, so the episode cards exist exactly as the user sees
+       them behind the player. */
+    location.hash = '#/title/454';
+    for (let i = 0; i < 80 && !document.querySelector('#ep-grid .ep[data-episode]'); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    const cards = [...document.querySelectorAll('#ep-grid .ep[data-episode]')];
+    if (!cards.length) return { error: 'нет карточек серий' };
+    const card = cards.find((el) => !el.classList.contains('watched'));
+    if (!card) return { error: 'все серии уже отмечены' };
+    const season = Number(card.dataset.season);
+    const episode = Number(card.dataset.episode);
+    const key = '454:' + season + ':' + episode;
+    window.LiftStore.saveProgress(key, {
+      id: '454', title: 'Менталист', poster: '', year: 2008, type: 3,
+      season, episode, position: 1860, duration: 2400, updatedAt: Date.now()
+    });
+    await new Promise((res) => setTimeout(res, 250));
+    /* 31 minutes watched must paint the card without leaving the page. */
+    const watched = card.classList.contains('watched');
+    const mark = !!card.querySelector('.ep-mark.on');
+    window.LiftStore.setEpisodeWatched('454', season, episode, false);
+
+    await window.LiftPlayer.open({
+      id: 'smoke-panel', title: 'Менталист', originName: 'The Mentalist',
+      poster: '', year: 2008, type: 3, cast: [],
+      playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
+        { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: { hls: '' } }
+      ] }] },
+      season: 6, episode: 12, position: 0
+    }).catch(() => {});
+    await new Promise((res) => setTimeout(res, 500));
+    document.getElementById('btn-settings').click();
+    await new Promise((res) => setTimeout(res, 300));
+    const body = document.querySelector('.panel-body');
+    const text = body ? body.textContent : '';
+    const sections = [...document.querySelectorAll('.panel-section-head span')].map((x) => x.textContent);
+    window.LiftPlayer.close();
+    await new Promise((res) => setTimeout(res, 150));
+    /* Leave no panel chips behind: later checks look at the active chip. */
+    const bodyLeft = document.querySelector('.panel-body');
+    if (bodyLeft) bodyLeft.innerHTML = '';
+    return { error: null, watched, mark, sections, hasOpacity: /Прозрачность меню/.test(text) };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(!r.error, r.error || '');
+  assert(r.watched, 'серия не отметилась просмотренной после 31 минуты');
+  assert(r.mark, 'галочка на карточке не включилась');
+  assert(!r.hasOpacity, 'ползунок «Прозрачность меню» остался в настройках');
+  assert(!r.sections.includes('Интерфейс'), 'секция «Интерфейс» осталась: ' + r.sections.join(', '));
+  return 'карточка серии обновилась сразу, секции: ' + r.sections.join(' / ');
+});
+
 
 await check('цвет субтитров применяется к living-стилю', async () => {
   const r = await ev(`(async () => {

@@ -289,6 +289,35 @@
 
   /* ---------------------------------------------------------------- store */
 
+  /* The title page stays mounted behind the player, so its episode cards would
+     keep their old «watched» look until a full re-render. Recompute just the
+     card that changed whenever progress is saved or a mark is toggled. */
+  function refreshEpisodeMark(id, season, episode) {
+    if (!activeViewKey || !activeViewKey.startsWith('#/title/')) return;
+    const routeId = activeViewKey.slice(8).split(/[/?]/)[0];
+    if (String(id) !== String(routeId)) return;
+    const s = String(season ?? 0);
+    const e = String(episode ?? 0);
+    const card = [...document.querySelectorAll('#ep-grid .ep[data-season][data-episode]')]
+      .find((el) => el.dataset.season === s && el.dataset.episode === e);
+    if (!card) return;
+    const prog = (state.progress || {})[id + ':' + s + ':' + e] || null;
+    const position = Number(prog && prog.position) || 0;
+    const duration = Number(prog && prog.duration) || 0;
+    const flag = (state.watched || {})[id + ':' + s + ':' + e];
+    const watched = flag === 1 ? true : flag === 0 ? false
+      : (position > 20 || (duration > 0 && position / duration >= 0.05));
+    card.classList.toggle('watched', watched);
+    const mark = card.querySelector('.ep-mark');
+    if (mark) {
+      mark.classList.toggle('on', watched);
+      mark.setAttribute('aria-pressed', String(watched));
+      const label = watched ? 'Просмотрено' : 'Отметить просмотренной';
+      mark.title = label;
+      mark.setAttribute('aria-label', label);
+    }
+  }
+
   const Store = {
     settings,
     patchSettings,
@@ -310,6 +339,7 @@
       saveState();
       invalidateViews(isLibraryView);
       queueOfficialProgress(state.progress[key]);
+      refreshEpisodeMark(entry.id, entry.season, entry.episode);
     },
     progressFor(id) {
       const list = Object.values(state.progress || {}).filter((p) => String(p.id) === String(id));
@@ -335,6 +365,7 @@
       }
       saveState();
       invalidateViews((k) => k.startsWith('#/title') || k.startsWith('#/library') || k.startsWith('#/home'));
+      refreshEpisodeMark(id, season, episode);
     },
     continueWatching() {
       /* One card per title: a series may have several episode entries, and the
