@@ -2774,15 +2774,20 @@
       const name = (hit && hit.name) || ru || en;
       if (!name) continue;
       const role = String(credit.character || '').trim();
+      /* The title page and the cast tab must show the same face, so a
+         catalogue portrait is taken verbatim. IMDb's own headshot (already in
+         this credit) covers everyone else without a request. Only a row with
+         neither goes to the year-matched search in the main process. */
+      const catalogPhoto = hit
+        ? String(hit.avatar_url || hit.photo_url || hit.profile_url || '')
+        : '';
       items.push({
         key: credit.imdb || (normName(en) + '|' + normName(role)),
         name,
         role,
         alias: '',
-        /* The IMDb headshot is only a placeholder: the cast tab paints it at
-           once, then the main process replaces it with a year-matched Getty
-           portrait (or TMDB/IMDb) cropped to the face. */
-        photo: String(credit.img || ''),
+        photo: catalogPhoto || String(credit.img || ''),
+        photoKind: catalogPhoto ? 'catalog' : (credit.img ? 'imdb' : ''),
         imdbId: credit.imdb,
         en,
         year
@@ -2793,16 +2798,68 @@
     return items;
   }
 
-  /* Portraits are fetched after the list is already on screen. Each result
-     mutates the same item object the player holds and announces itself, so a
-     visible row swaps its placeholder for the cropped portrait in place. */
-  function fillPortraits(items) {
-    const list = items.filter((it) => it.imdbId || it.en);
-    if (!list.length || !window.lift || typeof window.lift.portrait !== 'function') return;
+  /* One IMDb GraphQL call paints every missing headshot at once: the ids come
+     from the billing block itself, so each photo is that very person, and it
+     costs a single round trip instead of one slow lookup per row. */
+  async function imdbPrimaries(ids) {
+    const unique = [...new Set(ids.map((id) => String(id || '').trim())
+      .filter((id) => /^nm\d+$/.test(id)))].slice(0, 40);
+    const map = new Map();
+    if (!unique.length) return map;
+    const fields = unique.map((id, i) =>
+      'p' + i + ': name(id: ' + gqlString(id) + ') { primaryImage { url width height } }').join(' ');
+    let data = null;
+    try {
+      data = await imdbQuery('query { ' + fields + ' }');
+    } catch {
+      data = null;
+    }
+    if (!data) return map;
+    unique.forEach((id, i) => {
+      const pr = data['p' + i] && data['p' + i].primaryImage;
+      if (!pr || !pr.url) return;
+      const width = Number(pr.width) || 0;
+      const height = Number(pr.height) || 0;
+      /* A wide still crops into a stranger's shoulder, so skip it. */
+      if (width && height && height < width * 0.9) return;
+      map.set(id, String(pr.url));
+    });
+    return map;
+  }
+
+  function announcePhoto(item, photo, source, year) {
+    item.photo = photo;
+    item.photoSource = source || '';
+    item.photoYear = Number(year) || 0;
+    try {
+      window.dispatchEvent(new CustomEvent('lift:cast-photo', {
+        detail: { key: item.key, photo: item.photo }
+      }));
+    } catch {
+      /* a plain browser without CustomEvent is not a target here */
+    }
+  }
+
+  /* Portraits arrive after the list is already on screen. Catalogue and IMDb
+     credit photos are already there, the remaining rows get one batched IMDb
+     headshot immediately, and only people who still have no face at all are
+     searched for a year-matched portrait in the background. */
+  async function fillPortraits(items) {
+    const bare = items.filter((it) => !it.photo && it.imdbId);
+    if (bare.length) {
+      const primaries = await imdbPrimaries(bare.map((it) => it.imdbId));
+      for (const item of bare) {
+        const photo = primaries.get(String(item.imdbId || ''));
+        if (photo) announcePhoto(item, photo, 'imdb', 0);
+      }
+    }
+    const rest = items.filter((it) =>
+      !it.photo && (it.imdbId || it.en) && Number(it.year) > 0);
+    if (!rest.length || !window.lift || typeof window.lift.portrait !== 'function') return;
     let cursor = 0;
     const worker = async () => {
-      while (cursor < list.length) {
-        const item = list[cursor++];
+      while (cursor < rest.length) {
+        const item = rest[cursor++];
         let out = null;
         try {
           out = await window.lift.portrait({
@@ -2814,20 +2871,10 @@
         } catch {
           out = null;
         }
-        if (!out || !out.photo) continue;
-        item.photo = out.photo;
-        item.photoSource = out.source || '';
-        item.photoYear = Number(out.year) || 0;
-        try {
-          window.dispatchEvent(new CustomEvent('lift:cast-photo', {
-            detail: { key: item.key, photo: item.photo }
-          }));
-        } catch {
-          /* a plain browser without CustomEvent is not a target here */
-        }
+        if (out && out.photo) announcePhoto(item, out.photo, out.source, out.year);
       }
     };
-    const lanes = Math.min(3, list.length);
+    const lanes = Math.min(4, rest.length);
     for (let i = 0; i < lanes; i++) worker();
   }
 

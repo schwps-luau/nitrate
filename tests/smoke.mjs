@@ -416,9 +416,15 @@ await check('крестик удаления виден только при на
   assert(meta.opacity === '0', `крестик виден без наведения: opacity=${meta.opacity}`);
   assert(meta.events === 'none', 'крестик перехватывает клики без наведения');
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: meta.x, y: meta.y, button: 'none' });
-  await sleep(300);
-  const hovered = await ev(`getComputedStyle(document.querySelector('.card[data-id="smoke-h3"] .card-x')).opacity`);
-  assert(hovered === '1', `при наведении крестик не появился: opacity=${hovered}`);
+  /* The fade is a CSS transition, so under load it can still be mid-way after
+     a fixed wait; poll until it settles instead of racing the animation. */
+  let hovered = 0;
+  for (let i = 0; i < 20; i++) {
+    await sleep(80);
+    hovered = Number(await ev(`getComputedStyle(document.querySelector('.card[data-id="smoke-h3"] .card-x')).opacity`)) || 0;
+    if (hovered > 0.9) break;
+  }
+  assert(hovered > 0.9, `при наведении крестик не появился: opacity=${hovered}`);
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, button: 'none' });
   const cleaned = await ev(`(async () => {
     const btn = document.querySelector('.card[data-id="smoke-h3"] .card-x');

@@ -5,8 +5,10 @@
    The cast tab wants one thing per actor: a face that looks like the person
    *in the year the episode or film came out*. Getty event photos carry the
    shoot date inside their own IPTC/EXIF caption, so a candidate is only
-   accepted after that date has been read back from the downloaded file.
-   TMDB and IMDb remain as fallbacks for people Getty has never photographed.
+   accepted after that date and the person's own surname have been read back
+   from the downloaded file — a stock photo of two strangers is rejected even
+   when its caption names the right year. IMDb's own gallery is the last
+   resort, because its images are already attached to the person's id.
 
    Everything runs in the main process:
      - Bing Images finds Getty candidates (Getty's own site blocks scrapers),
@@ -20,8 +22,11 @@ const path = require('node:path');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
+/* A failed search is remembered for a few days so flipping through episodes
+   does not repeat the same slow miss. */
+const MISS_TTL = 3 * 24 * 60 * 60 * 1000;
 const CACHE_MAX = 600;
-const CANDIDATE_LIMIT = 30;
+const CANDIDATE_LIMIT = 12;
 const IMAGE_LIMIT = 6 * 1024 * 1024;
 
 let cacheFile = '';
@@ -88,14 +93,38 @@ const MONTHS = 'january|february|march|april|may|june|july|august|september|octo
 /* Getty writes "LOS ANGELES, CA - OCTOBER 25: ... on October 25, 2009 in Los
    Angeles". The month/day/year form is the shoot date; the copyright year is
    only a fallback because stock photos can be ingested years later. */
-function captionYear(buffer) {
-  const text = ascii(buffer, 0, Math.min(buffer.length, 320 * 1024));
+function captionText(buffer) {
+  return ascii(buffer, 0, Math.min(buffer.length, 320 * 1024));
+}
+
+function yearFromCaption(text) {
   let match = text.match(new RegExp('(?:' + MONTHS + ')\\s+\\d{1,2},\\s*((?:19|20)\\d{2})', 'i'));
   if (match) return Number(match[1]);
   match = text.match(new RegExp('(?:' + MONTHS + ')\\s+\\d{1,2}\\s+((?:19|20)\\d{2})', 'i'));
   if (match) return Number(match[1]);
   match = text.match(/\(((?:19|20)\d{2})\)/) || text.match(/\bin\s+((?:19|20)\d{2})\b/i);
   return match ? Number(match[1]) : 0;
+}
+
+/* The year alone is not enough: a Getty search for «Halbert Hernandez 2014»
+   can return a photo of two unrelated people shot that same year, and the
+   surname alone also matches a different Hernandez. IPTC captions name the
+   sitter in full, so every distinctive word of the person's name must appear
+   there before the frame is accepted. */
+function fold(text) {
+  return String(text || '')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase();
+}
+
+function captionNamesPerson(text, person) {
+  const words = fold(person).split(/[^\p{L}]+/u).filter((word) => word.length > 1);
+  if (!words.length) return false;
+  const wanted = words.filter((word) => word.length >= 3);
+  const check = wanted.length ? wanted : words;
+  const haystack = fold(text);
+  return check.every((word) => haystack.includes(word));
 }
 
 /* ------------------------------------------------------------- head crop */
@@ -379,7 +408,9 @@ function bingUrl(query, first) {
 async function bingCandidates(query, match) {
   const out = [];
   const seen = new Set();
-  for (const first of [1, 36]) {
+  /* One screenful is enough: relevance collapses after the first dozen, and a
+     second page doubles the wait for every actor. */
+  for (const first of [1]) {
     const html = await fetchText(bingUrl(query, first));
     if (!html) continue;
     for (const item of html.matchAll(/m="(\{.*?\})"/g)) {
@@ -400,7 +431,6 @@ async function bingCandidates(query, match) {
       out.push({ url, id, title: String(data.t || ''), page: String(data.purl || '') });
       if (out.length >= CANDIDATE_LIMIT) return out;
     }
-    if (out.length >= 6) break;
   }
   return out;
 }
@@ -420,17 +450,19 @@ async function gettyPortrait(name, targetYear) {
     const db = yearOfSlug(b.url) ? Math.abs(yearOfSlug(b.url) - targetYear) : 99;
     return da - db;
   });
-  /* Only a photo whose own caption names the target year is accepted: the
-     point of the Getty step is the person as they looked that year, not any
-     available portrait. Undated shots cannot prove that. */
+  /* Only a photo whose own caption names both the target year and the person
+     is accepted: the point of the Getty step is this person as they looked
+     that year, not any available portrait. */
   for (let i = 0; i < candidates.length; i += 4) {
     const batch = candidates.slice(i, i + 4);
     const results = await Promise.all(
       batch.map(async (candidate) => {
-        const buffer = await fetchBuffer(candidate.url);
+        const buffer = await fetchBuffer(candidate.url, 5000);
         if (!buffer) return null;
-        const year = captionYear(buffer);
+        const text = captionText(buffer);
+        const year = yearFromCaption(text);
         if (!year || (targetYear && year !== targetYear)) return null;
+        if (!captionNamesPerson(text, name)) return null;
         return { buffer, year };
       })
     );
@@ -439,30 +471,14 @@ async function gettyPortrait(name, targetYear) {
       const photo = portraitFromBuffer(hit.buffer);
       return photo ? { photo, source: 'getty', year: hit.year } : null;
     }
-    /* Relevance drops sharply after the first screenful of images; stop once
-       two dozen captions have been rejected. */
-    if (i >= 20) break;
+    /* Relevance drops sharply after the first screenful; stop once a dozen
+       captions have been rejected. */
+    if (i >= 8) break;
   }
   return null;
 }
 
-/* ------------------------------------------------------------- TMDB / IMDb */
-
-async function tmdbPortrait(name, targetYear) {
-  if (!targetYear) return null;
-  const candidates = await bingCandidates('"' + name + '" ' + targetYear + ' themoviedb', (url) =>
-    /image\.tmdb\.org|media\.themoviedb\.org/.test(url)
-  );
-  const hit = candidates.find((c) => {
-    const haystack = c.url + ' ' + c.title + ' ' + c.page;
-    return haystack.includes(String(targetYear));
-  });
-  if (!hit) return null;
-  const buffer = await fetchBuffer(hit.url);
-  if (!buffer) return null;
-  const photo = portraitFromBuffer(buffer);
-  return photo ? { photo, source: 'tmdb', year: targetYear } : null;
-}
+/* ------------------------------------------------------------------- IMDb */
 
 function imdbQuery(query) {
   const controller = new AbortController();
@@ -536,14 +552,19 @@ async function imdbPortrait(imdbId, targetYear) {
 
 /* ----------------------------------------------------------------- cache */
 
+function fresh(entry) {
+  if (!entry) return false;
+  const age = now() - Number(entry.at || 0);
+  return age < (entry.photo ? CACHE_TTL : MISS_TTL);
+}
+
 function init(userData) {
   cacheFile = path.join(userData, 'cast-portraits.json');
   try {
     const raw = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     const items = raw && raw.items ? raw.items : {};
     for (const key of Object.keys(items)) {
-      const entry = items[key];
-      if (entry && entry.photo && Number(entry.at) > now() - CACHE_TTL) cache[key] = entry;
+      if (fresh(items[key])) cache[key] = items[key];
     }
   } catch {
     /* first run */
@@ -559,7 +580,7 @@ function scheduleSave() {
 function saveNow() {
   try {
     const entries = Object.entries(cache)
-      .filter(([, entry]) => entry && entry.photo && Number(entry.at) > now() - CACHE_TTL)
+      .filter(([, entry]) => fresh(entry))
       .sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
       .slice(0, CACHE_MAX);
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
@@ -582,7 +603,7 @@ async function portraitFor(request) {
   if (!name || !english) return null;
   const key = String(request.imdbId || english) + '|' + year;
   const hit = cache[key];
-  if (hit && Number(hit.at) > now() - CACHE_TTL) return hit;
+  if (fresh(hit)) return hit.photo ? hit : null;
   if (pending.has(key)) return pending.get(key);
   const task = (async () => {
     let result = null;
@@ -593,19 +614,17 @@ async function portraitFor(request) {
     }
     if (!result) {
       try {
-        result = await tmdbPortrait(english, year);
-      } catch {
-        result = null;
-      }
-    }
-    if (!result) {
-      try {
         result = await imdbPortrait(String(request.imdbId || ''), year);
       } catch {
         result = null;
       }
     }
-    if (!result) return null;
+    if (!result) {
+      /* Remember the miss so the next episode does not pay for it again. */
+      cache[key] = { miss: true, at: now() };
+      scheduleSave();
+      return null;
+    }
     const entry = { ...result, at: now() };
     cache[key] = entry;
     scheduleSave();

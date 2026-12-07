@@ -2069,8 +2069,12 @@
     const shown = !isEpisode && castExpanded ? cast.length : Math.min(PAGE, cast.length);
     const list = cast.slice(0, shown);
 
-    const initials = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2)
-      .map((word) => (word[0] || '')).join('').toUpperCase();
+    /* «Джон де Ланси» must read as «ДЛ», not «ДД»: lowercase particles are
+       skipped the way IMDb itself abbreviates them. */
+    const initials = (name) => String(name || '?').trim().split(/\s+/)
+      .filter((word) => word && !/^(?:де|да|ди|ла|ле|ван|фон|дер|дель|аль|эль|of|the|de|da|di|la|le|van|von|der|al)$/i.test(word))
+      .slice(0, 2)
+      .map((word) => (word[0] || '')).join('').toUpperCase() || '?';
 
     const rows = list.map((a) => {
       const name = a.name || 'Без имени';
