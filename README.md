@@ -19,8 +19,8 @@ npm run dist
 
 Результат в `dist/`:
 
-- `Nitrate Setup 0.5.15.exe` — установщик (NSIS);
-- `Nitrate 0.5.15.exe` — portable-версия;
+- `Nitrate Setup 0.5.16.exe` — установщик (NSIS);
+- `Nitrate 0.5.16.exe` — portable-версия;
 - `win-unpacked/Nitrate.exe` — распакованная сборка.
 
 ### Если сборка падает на `winCodeSign`
@@ -46,7 +46,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 в именах файлов, поэтому перед загрузкой сборки копируются с дефисами.
 
 ```powershell
-$v = '0.5.15'
+$v = '0.5.16'
 Copy-Item "dist/Nitrate Setup $v.exe" "dist/Nitrate-Setup-$v.exe"
 Copy-Item "dist/Nitrate $v.exe" "dist/Nitrate-$v.exe"
 gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `

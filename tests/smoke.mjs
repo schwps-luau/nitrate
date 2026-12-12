@@ -719,17 +719,21 @@ await check('компактное окно: поверх всех, оси нез
     }
     const state = await window.lift.pip.state();
     const small = [outerWidth, outerHeight];
-    /* Mouse motion in the middle must not wake the bar; the bottom edge does. */
+    /* Mouse motion anywhere must keep the bar hidden; only a click wakes it. */
     const idleProbe = await (async () => {
       const pl = document.getElementById('player');
       pl.classList.add('idle');
       pl.dispatchEvent(new MouseEvent('mousemove', { clientY: Math.round(innerHeight / 2), bubbles: true }));
       await new Promise((res) => setTimeout(res, 120));
       const middle = pl.classList.contains('idle');
-      pl.dispatchEvent(new MouseEvent('mousemove', { clientY: innerHeight - 12, bubbles: true }));
+      pl.dispatchEvent(new MouseEvent('mousemove', { clientY: innerHeight - 10, bubbles: true }));
+      pl.dispatchEvent(new MouseEvent('mousemove', { clientY: 6, bubbles: true }));
       await new Promise((res) => setTimeout(res, 120));
-      const bottom = !pl.classList.contains('idle');
-      return { middle, bottom };
+      const edges = pl.classList.contains('idle');
+      pl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await new Promise((res) => setTimeout(res, 160));
+      const click = !pl.classList.contains('idle');
+      return { middle, edges, click };
     })();
     /* Only the width is changed: the height must stay exactly as it was. */
     window.resizeTo(620, small[1]);
@@ -766,7 +770,8 @@ await check('компактное окно: поверх всех, оси нез
     return { error: null, before, small, free, state, idleProbe, unpinned, again, againSize, pinned, after, pipMode };
   })()`);
   assert(!r.error, r.error || '');
-  assert(r.idleProbe.middle && r.idleProbe.bottom, 'бар реагирует на движение мыши не там: ' + JSON.stringify(r.idleProbe));
+  assert(r.idleProbe.middle && r.idleProbe.edges && r.idleProbe.click,
+    'бар реагирует на движение мыши: ' + JSON.stringify(r.idleProbe));
   assert(r.state && r.state.active && r.state.alwaysOnTop, 'окно не закрепилось поверх всех');
   assert(r.small[0] < r.before[0] && r.small[1] < r.before[1], 'окно не сжалось: ' + r.small.join('x'));
   assert(Math.abs(r.free[0] - 620) <= 20, 'ширина не применилась: ' + r.free[0]);
@@ -786,7 +791,31 @@ await check('компактное окно: поверх всех, оси нез
     assert(data.alwaysOnTop === true, 'pip-state.json: пин не сохранился');
     saved = `${data.rect.width}x${data.rect.height}, пин ${data.alwaysOnTop}`;
   }
-  return `480→${r.small.join('x')}, бар по нижнему краю (середина молчит), ширина 620 при той же высоте, пин вкл/выкл, повторный вход держит размер и пин, возврат ${r.after.join('x')} (${saved})`;
+  return `480→${r.small.join('x')}, бар только по клику, ширина 620 при той же высоте, пин вкл/выкл, повторный вход держит размер и пин, возврат ${r.after.join('x')} (${saved})`;
+});
+
+await check('вход в компакт из развёрнутого окна не раздувает его', async () => {
+  const r = await ev(`(async () => {
+    window.lift.win.toggleMaximize();
+    await new Promise((res) => setTimeout(res, 900));
+    const before = [outerWidth, outerHeight];
+    await window.lift.pip.enter();
+    await new Promise((res) => setTimeout(res, 800));
+    const small = [outerWidth, outerHeight];
+    const pos = [screenX, screenY];
+    await window.lift.pip.exit();
+    await new Promise((res) => setTimeout(res, 900));
+    const after = [outerWidth, outerHeight];
+    window.lift.win.toggleMaximize();
+    await new Promise((res) => setTimeout(res, 700));
+    return { error: null, before, small, pos, after };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.small[0] < r.before[0] - 40 && r.small[1] < r.before[1] - 40,
+    'компакт открылся размером с развёрнутое окно: ' + r.small.join('x') + ' при ' + r.before.join('x'));
+  assert(r.small[0] <= 1100, 'компакт слишком широкий: ' + r.small[0]);
+  assert(Math.abs(r.after[0] - r.before[0]) <= 4, 'развёрнутое окно не вернулось: ' + r.after.join('x'));
+  return `развёрнуто ${r.before.join('x')} → компакт ${r.small.join('x')} @ ${r.pos.join(',')} → обратно ${r.after.join('x')}`;
 });
 
 

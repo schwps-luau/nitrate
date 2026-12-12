@@ -2483,16 +2483,9 @@
     else hideUi();
   });
 
-  /* Pointer motion touches the cursor timer exclusively. In the compact window
-     the bar answers only near the top and bottom edges: the middle of the
-     video stays clean, and the top strip is still reachable for dragging. */
-  player.addEventListener('mousemove', (e) => {
-    showCursor();
-    if (!pipMode || panelOpen || player.hidden) return;
-    if (!player.classList.contains('idle')) return;
-    const h = player.clientHeight || innerHeight;
-    if (e.clientY >= h - 84 || e.clientY <= 48) showUi();
-  });
+  /* Pointer motion only wakes the cursor. It never brings the bar back, in the
+     compact window too: the dock appears on a click and hides on its own. */
+  player.addEventListener('mousemove', showCursor);
 
   /* Keep the bar alive while the pointer rests on it; when it leaves, shorten
      the hide delay without ever revealing chrome that was already hidden. */

@@ -36,7 +36,7 @@ let win = null;
 let pipState = null;
 let pipRect = null;
 let pipTopPref = true;
-let pipSaveTimer = null;
+let pipApplying = false;
 
 /* ------------------------------------------------------------------ state */
 
@@ -459,8 +459,18 @@ function createWindow() {
 
   win.on('resize', scheduleWindowStateSave);
   win.on('move', scheduleWindowStateSave);
-  win.on('resize', () => { if (pipState) pipRect = win.getBounds(); });
-  win.on('move', () => { if (pipState) pipRect = win.getBounds(); });
+  /* Track the compact rectangle from real user drags, but never during the
+     moment the mode itself is still being applied (the maximized restore would
+     otherwise leak the big rectangle into the saved compact size). */
+  const syncPipRect = () => {
+    if (!pipState || pipApplying) return;
+    const b = win.getBounds();
+    if (b.width >= 320 && b.height >= 180) pipRect = b;
+  };
+  win.on('resize', syncPipRect);
+  win.on('move', syncPipRect);
+  win.on('resized', syncPipRect);
+  win.on('moved', syncPipRect);
   /* Double-clicking the drag strip must not blow the compact window up. */
   win.on('maximize', () => { if (pipState) win.unmaximize(); });
   win.on('maximize', scheduleWindowStateSave);
@@ -684,25 +694,46 @@ app.whenReady().then(async () => {
   /* Compact always-on-top player. One window and one <video>, so there is no
      second stream to buffer, no drift and no extra network. The normal
      rectangle is parked while the compact mode is active. */
-  ipcMain.handle('pip:enter', (_event, payload) => {
+  ipcMain.handle('pip:enter', async (_event, payload) => {
     if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false };
     if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop() };
     const prefs = readPipPrefs();
     pipTopPref = prefs.alwaysOnTop;
     const normal = win.getNormalBounds();
+    const wasMaximized = win.isMaximized();
+    const wasFullscreen = win.isFullScreen();
     pipState = {
       bounds: normal,
-      maximized: win.isMaximized(),
-      fullscreen: win.isFullScreen(),
+      maximized: wasMaximized,
+      fullscreen: wasFullscreen,
       alwaysOnTop: win.isAlwaysOnTop()
     };
     clearTimeout(windowStateTimer);
-    if (win.isFullScreen()) win.setFullScreen(false);
-    if (win.isMaximized()) win.unmaximize();
+    /* Windows restores a maximized/fullscreen window asynchronously and that
+       restore re-applies the old rectangle, so the compact bounds have to wait
+       for it. Without this the compact window came back big whenever the player
+       had been maximized before entering the mode. */
+    pipApplying = true;
+    if (wasFullscreen) win.setFullScreen(false);
+    if (wasMaximized) win.unmaximize();
+    if (wasFullscreen || wasMaximized) {
+      await new Promise((resolve) => {
+        const done = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(done, 800);
+        if (wasFullscreen) win.once('leave-full-screen', done);
+        else win.once('unmaximize', done);
+      });
+    }
     const width = Math.max(320, Math.round(Number(payload && payload.width) || 480));
     const height = Math.max(180, Math.round(Number(payload && payload.height) || 300));
     const area = screen.getDisplayMatching(normal).workArea;
-    const remembered = fitPipRect(pipRect) || fitPipRect(prefs.rect);
+    let remembered = fitPipRect(pipRect) || fitPipRect(prefs.rect);
+    /* A saved rectangle as big as the normal window is a leftover from the
+       unmaximize race, not a compact size: ignore it instead of reopening the
+       player at full size. */
+    if (remembered && remembered.width >= normal.width && remembered.height >= normal.height) {
+      remembered = null;
+    }
     const base = remembered || { width, height };
     const rect = Number.isFinite(base.x)
       ? base
@@ -716,8 +747,10 @@ app.whenReady().then(async () => {
     if (pipTopPref) win.setAlwaysOnTop(true, 'screen-saver');
     else win.setAlwaysOnTop(false);
     win.setBounds(rect);
-    pipRect = win.getBounds();
+    /* Trust the rectangle we asked for, not getBounds() right after a restore. */
+    pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     savePipPrefs();
+    pipApplying = false;
     win.show();
     win.focus();
     return { active: true, alwaysOnTop: pipTopPref };
@@ -726,6 +759,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('pip:exit', () => {
     if (!win || win.isDestroyed() || !pipState) return { active: false, alwaysOnTop: false };
     const saved = pipState;
+    /* Freeze the size and position the user actually left the mode with. */
+    if (!pipApplying) {
+      const live = win.getBounds();
+      if (live.width >= 320 && live.height >= 180) pipRect = live;
+    }
     pipState = null;
     savePipPrefs();
     if (saved.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
