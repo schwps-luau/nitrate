@@ -2484,11 +2484,14 @@
   });
 
   /* Pointer motion touches the cursor timer exclusively. In the compact window
-     it also wakes the controls, because that window is too small to hunt for
-     invisible hotspots. */
-  player.addEventListener('mousemove', () => {
+     the bar answers only near the top and bottom edges: the middle of the
+     video stays clean, and the top strip is still reachable for dragging. */
+  player.addEventListener('mousemove', (e) => {
     showCursor();
-    if (pipMode && !panelOpen && !player.hidden) showUi();
+    if (!pipMode || panelOpen || player.hidden) return;
+    if (!player.classList.contains('idle')) return;
+    const h = player.clientHeight || innerHeight;
+    if (e.clientY >= h - 84 || e.clientY <= 48) showUi();
   });
 
   /* Keep the bar alive while the pointer rests on it; when it leaves, shorten

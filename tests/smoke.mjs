@@ -719,6 +719,18 @@ await check('компактное окно: поверх всех, оси нез
     }
     const state = await window.lift.pip.state();
     const small = [outerWidth, outerHeight];
+    /* Mouse motion in the middle must not wake the bar; the bottom edge does. */
+    const idleProbe = await (async () => {
+      const pl = document.getElementById('player');
+      pl.classList.add('idle');
+      pl.dispatchEvent(new MouseEvent('mousemove', { clientY: Math.round(innerHeight / 2), bubbles: true }));
+      await new Promise((res) => setTimeout(res, 120));
+      const middle = pl.classList.contains('idle');
+      pl.dispatchEvent(new MouseEvent('mousemove', { clientY: innerHeight - 12, bubbles: true }));
+      await new Promise((res) => setTimeout(res, 120));
+      const bottom = !pl.classList.contains('idle');
+      return { middle, bottom };
+    })();
     /* Only the width is changed: the height must stay exactly as it was. */
     window.resizeTo(620, small[1]);
     await new Promise((res) => setTimeout(res, 600));
@@ -726,6 +738,19 @@ await check('компактное окно: поверх всех, оси нез
     document.getElementById('btn-pin').click();
     await new Promise((res) => setTimeout(res, 500));
     const unpinned = await window.lift.pip.state();
+    /* Leave the mode and come back: the size and the unpinned state must stick. */
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    await new Promise((res) => setTimeout(res, 300));
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    await new Promise((res) => setTimeout(res, 400));
+    const again = await window.lift.pip.state();
+    const againSize = [outerWidth, outerHeight];
     document.getElementById('btn-pin').click();
     await new Promise((res) => setTimeout(res, 500));
     const pinned = await window.lift.pip.state();
@@ -738,19 +763,30 @@ await check('компактное окно: поверх всех, оси нез
     const pipMode = document.body.classList.contains('pip-mode');
     window.LiftPlayer.close();
     await new Promise((res) => setTimeout(res, 300));
-    return { error: null, before, small, free, state, unpinned, pinned, after, pipMode };
+    return { error: null, before, small, free, state, idleProbe, unpinned, again, againSize, pinned, after, pipMode };
   })()`);
   assert(!r.error, r.error || '');
+  assert(r.idleProbe.middle && r.idleProbe.bottom, 'бар реагирует на движение мыши не там: ' + JSON.stringify(r.idleProbe));
   assert(r.state && r.state.active && r.state.alwaysOnTop, 'окно не закрепилось поверх всех');
   assert(r.small[0] < r.before[0] && r.small[1] < r.before[1], 'окно не сжалось: ' + r.small.join('x'));
   assert(Math.abs(r.free[0] - 620) <= 20, 'ширина не применилась: ' + r.free[0]);
   assert(Math.abs(r.free[1] - r.small[1]) <= 2, 'высота поехала вместе с шириной: ' + r.small[1] + ' → ' + r.free[1]);
   assert(r.unpinned && !r.unpinned.alwaysOnTop, 'пин не отключается');
+  assert(r.again && !r.again.alwaysOnTop, 'открепление не запомнилось после выхода и повторного входа');
+  assert(Math.abs(r.againSize[0] - 620) <= 20, 'ширина не запомнилась: ' + r.againSize[0]);
   assert(r.pinned && r.pinned.alwaysOnTop, 'пин не включается обратно');
   assert(!r.pipMode, 'режим не выключился');
   assert(Math.abs(r.after[0] - r.before[0]) <= 2 && Math.abs(r.after[1] - r.before[1]) <= 2,
     'окно не вернулось к прежнему размеру: ' + r.before.join('x') + ' → ' + r.after.join('x'));
-  return `480→${r.small.join('x')}, ширина 620 при той же высоте, пин вкл/выкл, возврат ${r.after.join('x')}`;
+  let saved = 'файл не проверялся';
+  if (process.env.SEANS_USER_DATA) {
+    const file = path.join(process.env.SEANS_USER_DATA, 'pip-state.json');
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert(Math.abs(data.rect.width - r.againSize[0]) <= 4, 'pip-state.json: ширина ' + data.rect.width);
+    assert(data.alwaysOnTop === true, 'pip-state.json: пин не сохранился');
+    saved = `${data.rect.width}x${data.rect.height}, пин ${data.alwaysOnTop}`;
+  }
+  return `480→${r.small.join('x')}, бар по нижнему краю (середина молчит), ширина 620 при той же высоте, пин вкл/выкл, повторный вход держит размер и пин, возврат ${r.after.join('x')} (${saved})`;
 });
 
 

@@ -35,6 +35,8 @@ let win = null;
    exit, and the saved window state is never overwritten with compact bounds. */
 let pipState = null;
 let pipRect = null;
+let pipTopPref = true;
+let pipSaveTimer = null;
 
 /* ------------------------------------------------------------------ state */
 
@@ -340,12 +342,63 @@ function fitToDisplays(state) {
   };
 }
 
+/* Compact mode has its own memory: the small rectangle and the pin choice
+   survive a restart instead of snapping back to 480x300 pinned every time. */
+function pipStatePath() {
+  return path.join(app.getPath('userData'), 'pip-state.json');
+}
+
+function readPipPrefs() {
+  try {
+    const data = JSON.parse(fs.readFileSync(pipStatePath(), 'utf8'));
+    return {
+      rect: data && data.rect ? data.rect : null,
+      alwaysOnTop: !data || data.alwaysOnTop !== false
+    };
+  } catch {
+    return { rect: null, alwaysOnTop: true };
+  }
+}
+
+/* A saved compact rectangle may belong to a monitor that is gone. Keep the
+   size, drop the position when it would land off-screen. */
+function fitPipRect(rect) {
+  if (!rect) return null;
+  const width = Math.max(320, Math.round(Number(rect.width) || 480));
+  const height = Math.max(180, Math.round(Number(rect.height) || 300));
+  const probe = {
+    x: Number.isFinite(rect.x) ? Math.round(rect.x) : 0,
+    y: Number.isFinite(rect.y) ? Math.round(rect.y) : 0,
+    width,
+    height
+  };
+  const area = screen.getDisplayMatching(probe).workArea;
+  const visible = probe.x < area.x + area.width - 80 && probe.x + width > area.x + 80 &&
+    probe.y < area.y + area.height - 80 && probe.y + height > area.y + 40;
+  return { ...(visible ? { x: probe.x, y: probe.y } : {}), width, height };
+}
+
+function savePipPrefs() {
+  if (!pipRect) return;
+  try {
+    fs.writeFileSync(pipStatePath(), JSON.stringify({
+      rect: pipRect,
+      alwaysOnTop: pipTopPref
+    }));
+  } catch {
+    /* read-only profile: the compact size is simply not remembered */
+  }
+}
+
 let windowStateTimer = null;
 
 function saveWindowState() {
   if (!win || win.isDestroyed()) return;
   if (GHOST_WINDOW || HIDDEN_WINDOW) return;
-  if (pipState) return;
+  if (pipState) {
+    savePipPrefs();
+    return;
+  }
   const b = win.getNormalBounds();
   const data = {
     x: b.x,
@@ -634,6 +687,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('pip:enter', (_event, payload) => {
     if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false };
     if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop() };
+    const prefs = readPipPrefs();
+    pipTopPref = prefs.alwaysOnTop;
     const normal = win.getNormalBounds();
     pipState = {
       bounds: normal,
@@ -647,27 +702,32 @@ app.whenReady().then(async () => {
     const width = Math.max(320, Math.round(Number(payload && payload.width) || 480));
     const height = Math.max(180, Math.round(Number(payload && payload.height) || 300));
     const area = screen.getDisplayMatching(normal).workArea;
-    const rect = pipRect && pipRect.width >= 320 && pipRect.height >= 180
-      ? pipRect
+    const remembered = fitPipRect(pipRect) || fitPipRect(prefs.rect);
+    const base = remembered || { width, height };
+    const rect = Number.isFinite(base.x)
+      ? base
       : {
-          x: Math.round(area.x + area.width - width - 24),
-          y: Math.round(area.y + area.height - height - 24),
-          width,
-          height
+          x: Math.round(area.x + area.width - base.width - 24),
+          y: Math.round(area.y + area.height - base.height - 24),
+          width: base.width,
+          height: base.height
         };
     win.setMinimumSize(320, 180);
-    win.setAlwaysOnTop(true, 'screen-saver');
+    if (pipTopPref) win.setAlwaysOnTop(true, 'screen-saver');
+    else win.setAlwaysOnTop(false);
     win.setBounds(rect);
     pipRect = win.getBounds();
+    savePipPrefs();
     win.show();
     win.focus();
-    return { active: true, alwaysOnTop: true };
+    return { active: true, alwaysOnTop: pipTopPref };
   });
 
   ipcMain.handle('pip:exit', () => {
     if (!win || win.isDestroyed() || !pipState) return { active: false, alwaysOnTop: false };
     const saved = pipState;
     pipState = null;
+    savePipPrefs();
     if (saved.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
     else win.setAlwaysOnTop(false);
     win.setMinimumSize(1024, 640);
@@ -683,6 +743,10 @@ app.whenReady().then(async () => {
     if (!win || win.isDestroyed()) return false;
     if (value) win.setAlwaysOnTop(true, 'screen-saver');
     else win.setAlwaysOnTop(false);
+    if (pipState) {
+      pipTopPref = !!value;
+      savePipPrefs();
+    }
     return win.isAlwaysOnTop();
   });
 
