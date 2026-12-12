@@ -2507,6 +2507,7 @@
   $('btn-episodes').onclick = () => openPanel('episodes', 'episodes');
   $('btn-settings').onclick = () => { if (panelOpen) closePanel(); else openPanel(panelTab || 'video', 'settings'); };
   $('btn-full').onclick = toggleFullscreen;
+  $('btn-pip').onclick = enterPip;
   $('panel-close').onclick = closePanel;
   $('player-back').onclick = close;
   $('player-retry').onclick = () => {
@@ -2554,8 +2555,68 @@
     btn.setAttribute('aria-label', btn.title);
   });
 
+  /* ------------------------------------------------------ picture in picture */
+
+  /* Chromium's own video PiP window is a real OS window: it stays above other
+     programs and is resized by dragging its corner. Electron does not provide a
+     Document PiP window yet ("Internal error: no window"), so this is the path
+     that keeps the same <video>, hls.js session and audio graph alive. */
+
+  function pipActive() {
+    return document.pictureInPictureElement === video;
+  }
+
+  function updatePipButton() {
+    const btn = $('btn-pip');
+    if (!btn) return;
+    const on = pipActive();
+    btn.classList.toggle('active', on);
+    btn.title = on ? 'Выйти из картинки в картинке' : 'Картинка в картинке — поверх всех окон';
+    btn.setAttribute('aria-label', btn.title);
+  }
+
+  async function enterPip() {
+    if (player.hidden || !current) return;
+    if (pipActive()) {
+      try { await document.exitPictureInPicture(); } catch {}
+      return;
+    }
+    if (!document.pictureInPictureEnabled || typeof video.requestPictureInPicture !== 'function') {
+      toast('Картинка в картинке недоступна');
+      return;
+    }
+    try {
+      await video.requestPictureInPicture();
+    } catch (e) {
+      toast(e && e.name === 'NotAllowedError'
+        ? 'Окно не открылось — нажмите кнопку ещё раз'
+        : 'Не удалось открыть картинку в картинке');
+    }
+  }
+
+  function closePip() {
+    if (!pipActive()) return;
+    try { document.exitPictureInPicture().catch(() => {}); } catch {}
+  }
+
+  video.addEventListener('enterpictureinpicture', () => {
+    hideUi();
+    closePanel();
+    updatePipButton();
+    toast('Поверх всех окон · размер — за угол окна');
+  });
+
+  video.addEventListener('leavepictureinpicture', () => {
+    updatePipButton();
+    if (!player.hidden) {
+      showUi();
+      showCursor();
+    }
+  });
+
   function close() {
     saveProgress(true);
+    closePip();
     clearInterval(saveTimer);
     clearTimeout(hideTimer);
     clearTimeout(cursorTimer);

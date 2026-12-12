@@ -643,12 +643,14 @@ await check('просмотр сразу отмечает серию, ползу
     const body = document.querySelector('.panel-body');
     const text = body ? body.textContent : '';
     const sections = [...document.querySelectorAll('.panel-section-head span')].map((x) => x.textContent);
+    const pipBtn = document.getElementById('btn-pip');
     window.LiftPlayer.close();
     await new Promise((res) => setTimeout(res, 150));
     /* Leave no panel chips behind: later checks look at the active chip. */
     const bodyLeft = document.querySelector('.panel-body');
     if (bodyLeft) bodyLeft.innerHTML = '';
-    return { error: null, watched, mark, sections, hasOpacity: /Прозрачность меню/.test(text) };
+    return { error: null, watched, mark, sections, hasOpacity: /Прозрачность меню/.test(text),
+      hasPip: !!pipBtn, pipTitle: pipBtn ? pipBtn.title : '' };
   })()`);
   assert(!r.error, r.error || '');
   assert(!r.error, r.error || '');
@@ -656,7 +658,8 @@ await check('просмотр сразу отмечает серию, ползу
   assert(r.mark, 'галочка на карточке не включилась');
   assert(!r.hasOpacity, 'ползунок «Прозрачность меню» остался в настройках');
   assert(!r.sections.includes('Интерфейс'), 'секция «Интерфейс» осталась: ' + r.sections.join(', '));
-  return 'карточка серии обновилась сразу, секции: ' + r.sections.join(' / ');
+  assert(r.hasPip, 'кнопки «Картинка в картинке» нет в плеере');
+  return 'карточка серии обновилась сразу, секции: ' + r.sections.join(' / ') + ', PiP: ' + r.pipTitle;
 });
 
 
