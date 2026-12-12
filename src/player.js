@@ -6,6 +6,9 @@
 
   const player = $('player');
   const video = $('video');
+  /* Chromium's own PiP window keeps the aspect ratio and shows its own chrome;
+     the compact Nitrate window replaced it. */
+  video.disablePictureInPicture = true;
   const subsLayer = $('subs-layer');
   const subsBox = $('subs-box');
   const ui = $('player-ui');
@@ -2480,8 +2483,13 @@
     else hideUi();
   });
 
-  /* Pointer motion touches the cursor timer exclusively. */
-  player.addEventListener('mousemove', showCursor);
+  /* Pointer motion touches the cursor timer exclusively. In the compact window
+     it also wakes the controls, because that window is too small to hunt for
+     invisible hotspots. */
+  player.addEventListener('mousemove', () => {
+    showCursor();
+    if (pipMode && !panelOpen && !player.hidden) showUi();
+  });
 
   /* Keep the bar alive while the pointer rests on it; when it leaves, shorten
      the hide delay without ever revealing chrome that was already hidden. */
@@ -2508,6 +2516,7 @@
   $('btn-settings').onclick = () => { if (panelOpen) closePanel(); else openPanel(panelTab || 'video', 'settings'); };
   $('btn-full').onclick = toggleFullscreen;
   $('btn-pip').onclick = enterPip;
+  $('btn-pin').onclick = togglePipTop;
   $('panel-close').onclick = closePanel;
   $('player-back').onclick = close;
   $('player-retry').onclick = () => {
@@ -2557,66 +2566,84 @@
 
   /* ------------------------------------------------------ picture in picture */
 
-  /* Chromium's own video PiP window is a real OS window: it stays above other
-     programs and is resized by dragging its corner. Electron does not provide a
-     Document PiP window yet ("Internal error: no window"), so this is the path
-     that keeps the same <video>, hls.js session and audio graph alive. */
+  /* The compact mode shrinks the one window into a small always-on-top player.
+     It is the same <video> and the same hls.js session, so there is no second
+     stream, no extra buffering and no drift. The window is resized freely on
+     both axes by the OS frame, and the pin button detaches the topmost flag. */
 
-  function pipActive() {
-    return document.pictureInPictureElement === video;
+  let pipMode = false;
+  let pipTop = false;
+
+  function pipSupported() {
+    return !!(window.lift && window.lift.pip);
   }
 
-  function updatePipButton() {
-    const btn = $('btn-pip');
-    if (!btn) return;
-    const on = pipActive();
-    btn.classList.toggle('active', on);
-    btn.title = on ? 'Выйти из картинки в картинке' : 'Картинка в картинке — поверх всех окон';
-    btn.setAttribute('aria-label', btn.title);
+  function updatePipUi() {
+    const pipBtn = $('btn-pip');
+    const pinBtn = $('btn-pin');
+    if (pipBtn) {
+      pipBtn.classList.toggle('active', pipMode);
+      pipBtn.title = pipMode ? 'Вернуть большое окно' : 'Картинка в картинке — маленькое окно поверх всех';
+      pipBtn.setAttribute('aria-label', pipBtn.title);
+    }
+    if (pinBtn) {
+      pinBtn.classList.toggle('active', pipMode && pipTop);
+      pinBtn.title = pipTop ? 'Не держать поверх окон' : 'Держать поверх окон';
+      pinBtn.setAttribute('aria-label', pinBtn.title);
+    }
+    document.body.classList.toggle('pip-mode', pipMode);
   }
 
   async function enterPip() {
     if (player.hidden || !current) return;
-    if (pipActive()) {
-      try { await document.exitPictureInPicture(); } catch {}
-      return;
-    }
-    if (!document.pictureInPictureEnabled || typeof video.requestPictureInPicture !== 'function') {
-      toast('Картинка в картинке недоступна');
-      return;
-    }
-    try {
-      await video.requestPictureInPicture();
-    } catch (e) {
-      toast(e && e.name === 'NotAllowedError'
-        ? 'Окно не открылось — нажмите кнопку ещё раз'
-        : 'Не удалось открыть картинку в картинке');
-    }
-  }
-
-  function closePip() {
-    if (!pipActive()) return;
-    try { document.exitPictureInPicture().catch(() => {}); } catch {}
-  }
-
-  video.addEventListener('enterpictureinpicture', () => {
-    hideUi();
+    if (!pipSupported()) { toast('Маленькое окно недоступно'); return; }
+    if (pipMode) { await exitPip(); return; }
+    let res = null;
+    try { res = await window.lift.pip.enter(); } catch {}
+    if (!res || !res.active) { toast('Не удалось открыть маленькое окно'); return; }
+    pipMode = true;
+    pipTop = !!res.alwaysOnTop;
     closePanel();
-    updatePipButton();
-    toast('Поверх всех окон · размер — за угол окна');
-  });
+    updatePipUi();
+    showUi();
+    toast('Поверх всех окон · тяните за края');
+  }
 
-  video.addEventListener('leavepictureinpicture', () => {
-    updatePipButton();
+  async function exitPip() {
+    if (!pipMode) return;
+    pipMode = false;
+    let res = null;
+    try { res = await window.lift.pip.exit(); } catch {}
+    pipTop = !!(res && res.alwaysOnTop);
+    updatePipUi();
     if (!player.hidden) {
       showUi();
       showCursor();
     }
-  });
+  }
+
+  async function togglePipTop() {
+    if (!pipSupported()) return;
+    let actual = false;
+    try { actual = await window.lift.pip.top(!pipTop); } catch {}
+    pipTop = !!actual;
+    updatePipUi();
+    toast(pipTop ? 'Окно поверх всех программ' : 'Окно больше не поверх всех');
+  }
+
+  function dropPip() {
+    if (!pipMode) return;
+    pipMode = false;
+    pipTop = false;
+    updatePipUi();
+    if (pipSupported()) {
+      try { window.lift.pip.exit(); } catch {}
+    }
+  }
 
   function close() {
     saveProgress(true);
-    closePip();
+    dropPip();
     clearInterval(saveTimer);
     clearTimeout(hideTimer);
     clearTimeout(cursorTimer);

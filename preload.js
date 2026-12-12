@@ -40,5 +40,14 @@ contextBridge.exposeInMainWorld('lift', {
       ipcRenderer.on('window:state', handler);
       return () => ipcRenderer.removeListener('window:state', handler);
     }
+  },
+  pip: {
+    enter: (options = {}) => ipcRenderer.invoke('pip:enter', {
+      width: options.width ?? null,
+      height: options.height ?? null
+    }),
+    exit: () => ipcRenderer.invoke('pip:exit'),
+    top: (on) => ipcRenderer.invoke('pip:top', !!on),
+    state: () => ipcRenderer.invoke('pip:state')
   }
 });

@@ -2350,3 +2350,22 @@ body.route-in #view { animation: routeIn .28s var(--ease) both; }
   transition: transform .12s var(--ease);
 }
 .cp-swatch:hover { transform: translateY(-1px); }
+
+/* Compact "picture in picture" window: one window, player covers it entirely.
+   The top strip moves the window, the dock is tightened for small sizes. */
+#btn-pin { display: none; }
+body.pip-mode #btn-pin { display: inline-grid; }
+body.pip-mode #btn-settings,
+body.pip-mode #btn-full { display: none; }
+body.pip-mode #player .player-top { -webkit-app-region: drag; }
+body.pip-mode #player .player-top button { -webkit-app-region: no-drag; }
+body.pip-mode #player .player-dock { padding: 8px 10px; }
+body.pip-mode #player .controls { gap: 4px; }
+body.pip-mode #player .player-btn { width: 32px; height: 32px; }
+body.pip-mode #player .player-btn.play { width: 40px; height: 40px; margin-right: 2px; }
+body.pip-mode #player .seek-row { margin-bottom: 6px; }
+body.pip-mode #player #btn-back10,
+body.pip-mode #player #btn-fwd10,
+body.pip-mode #player #btn-episodes { display: none; }
+body.pip-mode #player .volume-wrap input[type="range"] { width: 56px; }
+body.pip-mode #player .player-dock { max-width: none; }

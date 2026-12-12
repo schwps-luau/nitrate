@@ -30,6 +30,12 @@ let baseUrl = null;
 let baseCheckedAt = 0;
 let win = null;
 
+/* Compact "picture in picture" mode: the one window shrinks to a small,
+   always-on-top player. The normal rectangle is parked here and restored on
+   exit, and the saved window state is never overwritten with compact bounds. */
+let pipState = null;
+let pipRect = null;
+
 /* ------------------------------------------------------------------ state */
 
 function stateFile() {
@@ -339,6 +345,7 @@ let windowStateTimer = null;
 function saveWindowState() {
   if (!win || win.isDestroyed()) return;
   if (GHOST_WINDOW || HIDDEN_WINDOW) return;
+  if (pipState) return;
   const b = win.getNormalBounds();
   const data = {
     x: b.x,
@@ -399,6 +406,10 @@ function createWindow() {
 
   win.on('resize', scheduleWindowStateSave);
   win.on('move', scheduleWindowStateSave);
+  win.on('resize', () => { if (pipState) pipRect = win.getBounds(); });
+  win.on('move', () => { if (pipState) pipRect = win.getBounds(); });
+  /* Double-clicking the drag strip must not blow the compact window up. */
+  win.on('maximize', () => { if (pipState) win.unmaximize(); });
   win.on('maximize', scheduleWindowStateSave);
   win.on('unmaximize', scheduleWindowStateSave);
   win.on('enter-full-screen', scheduleWindowStateSave);
@@ -615,6 +626,69 @@ app.whenReady().then(async () => {
     version: app.getVersion(),
     platform: process.platform,
     electron: process.versions.electron
+  }));
+
+  /* Compact always-on-top player. One window and one <video>, so there is no
+     second stream to buffer, no drift and no extra network. The normal
+     rectangle is parked while the compact mode is active. */
+  ipcMain.handle('pip:enter', (_event, payload) => {
+    if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false };
+    if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop() };
+    const normal = win.getNormalBounds();
+    pipState = {
+      bounds: normal,
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      alwaysOnTop: win.isAlwaysOnTop()
+    };
+    clearTimeout(windowStateTimer);
+    if (win.isFullScreen()) win.setFullScreen(false);
+    if (win.isMaximized()) win.unmaximize();
+    const width = Math.max(320, Math.round(Number(payload && payload.width) || 480));
+    const height = Math.max(180, Math.round(Number(payload && payload.height) || 300));
+    const area = screen.getDisplayMatching(normal).workArea;
+    const rect = pipRect && pipRect.width >= 320 && pipRect.height >= 180
+      ? pipRect
+      : {
+          x: Math.round(area.x + area.width - width - 24),
+          y: Math.round(area.y + area.height - height - 24),
+          width,
+          height
+        };
+    win.setMinimumSize(320, 180);
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setBounds(rect);
+    pipRect = win.getBounds();
+    win.show();
+    win.focus();
+    return { active: true, alwaysOnTop: true };
+  });
+
+  ipcMain.handle('pip:exit', () => {
+    if (!win || win.isDestroyed() || !pipState) return { active: false, alwaysOnTop: false };
+    const saved = pipState;
+    pipState = null;
+    if (saved.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
+    else win.setAlwaysOnTop(false);
+    win.setMinimumSize(1024, 640);
+    win.setBounds(saved.bounds);
+    if (saved.fullscreen) win.setFullScreen(true);
+    else if (saved.maximized) win.maximize();
+    win.focus();
+    scheduleWindowStateSave();
+    return { active: false, alwaysOnTop: saved.alwaysOnTop };
+  });
+
+  ipcMain.handle('pip:top', (_event, value) => {
+    if (!win || win.isDestroyed()) return false;
+    if (value) win.setAlwaysOnTop(true, 'screen-saver');
+    else win.setAlwaysOnTop(false);
+    return win.isAlwaysOnTop();
+  });
+
+  ipcMain.handle('pip:state', () => ({
+    active: !!pipState,
+    alwaysOnTop: !!(win && !win.isDestroyed() && win.isAlwaysOnTop())
   }));
 
   ipcMain.on('window:control', (event, action) => {

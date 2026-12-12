@@ -700,6 +700,60 @@ await check('караоке-заполнение управляет ширино
   return `fill 50% → ${(r.ratio * 100).toFixed(1)}% ширины`;
 });
 
+await check('компактное окно: поверх всех, оси независимы, пин работает', async () => {
+  const r = await ev(`(async () => {
+    await window.LiftPlayer.open({
+      id: 'pip-smoke', title: 'Менталист', originName: 'The Mentalist',
+      poster: '', year: 2008, type: 3, cast: [],
+      playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
+        { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} }
+      ] }] },
+      season: 6, episode: 12, position: 0
+    }).catch(() => {});
+    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    await new Promise((res) => setTimeout(res, 400));
+    const before = [outerWidth, outerHeight];
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    const state = await window.lift.pip.state();
+    const small = [outerWidth, outerHeight];
+    /* Only the width is changed: the height must stay exactly as it was. */
+    window.resizeTo(620, small[1]);
+    await new Promise((res) => setTimeout(res, 600));
+    const free = [outerWidth, outerHeight];
+    document.getElementById('btn-pin').click();
+    await new Promise((res) => setTimeout(res, 500));
+    const unpinned = await window.lift.pip.state();
+    document.getElementById('btn-pin').click();
+    await new Promise((res) => setTimeout(res, 500));
+    const pinned = await window.lift.pip.state();
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    await new Promise((res) => setTimeout(res, 300));
+    const after = [outerWidth, outerHeight];
+    const pipMode = document.body.classList.contains('pip-mode');
+    window.LiftPlayer.close();
+    await new Promise((res) => setTimeout(res, 300));
+    return { error: null, before, small, free, state, unpinned, pinned, after, pipMode };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.state && r.state.active && r.state.alwaysOnTop, 'окно не закрепилось поверх всех');
+  assert(r.small[0] < r.before[0] && r.small[1] < r.before[1], 'окно не сжалось: ' + r.small.join('x'));
+  assert(Math.abs(r.free[0] - 620) <= 20, 'ширина не применилась: ' + r.free[0]);
+  assert(Math.abs(r.free[1] - r.small[1]) <= 2, 'высота поехала вместе с шириной: ' + r.small[1] + ' → ' + r.free[1]);
+  assert(r.unpinned && !r.unpinned.alwaysOnTop, 'пин не отключается');
+  assert(r.pinned && r.pinned.alwaysOnTop, 'пин не включается обратно');
+  assert(!r.pipMode, 'режим не выключился');
+  assert(Math.abs(r.after[0] - r.before[0]) <= 2 && Math.abs(r.after[1] - r.before[1]) <= 2,
+    'окно не вернулось к прежнему размеру: ' + r.before.join('x') + ' → ' + r.after.join('x'));
+  return `480→${r.small.join('x')}, ширина 620 при той же высоте, пин вкл/выкл, возврат ${r.after.join('x')}`;
+});
+
+
 await check('подборка «Шедевр» собирается из каталога', async () => {
   const r = await ev(`(async () => {
     location.hash = '#/home';
