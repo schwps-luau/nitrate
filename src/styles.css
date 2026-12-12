@@ -2369,3 +2369,22 @@ body.pip-mode #player #btn-fwd10,
 body.pip-mode #player #btn-episodes { display: none; }
 body.pip-mode #player .volume-wrap input[type="range"] { width: 56px; }
 body.pip-mode #player .player-dock { max-width: none; }
+
+/* Window opacity lives only in the compact mode: it fades the whole window,
+   so it must never be reachable in the normal player. */
+.opacity-wrap { display: none; }
+body.pip-mode #player .opacity-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  margin-left: 12px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 10px;
+  background: rgba(12, 13, 16, .72);
+  border: 1px solid rgba(255, 255, 255, .08);
+  -webkit-app-region: no-drag;
+}
+body.pip-mode #player .opacity-wrap .icon { color: var(--text-3); flex: none; }
+body.pip-mode #player .opacity-wrap input[type="range"] { width: 78px; }
+body.pip-mode #player .opacity-wrap:hover .icon { color: var(--text); }

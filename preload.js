@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('lift', {
     }),
     exit: () => ipcRenderer.invoke('pip:exit'),
     top: (on) => ipcRenderer.invoke('pip:top', !!on),
+    opacity: (value) => ipcRenderer.invoke('pip:opacity', value),
     state: () => ipcRenderer.invoke('pip:state')
   }
 });

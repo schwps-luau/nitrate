@@ -2513,6 +2513,11 @@
   $('btn-full').onclick = toggleFullscreen;
   $('btn-pip').onclick = enterPip;
   $('btn-pin').onclick = togglePipTop;
+  $('opacity').addEventListener('input', (e) => {
+    if (!pipMode || !pipSupported()) return;
+    const value = clampOpacity(Number(e.target.value) / 100);
+    window.lift.pip.opacity(value).catch(() => {});
+  });
   $('panel-close').onclick = closePanel;
   $('player-back').onclick = close;
   $('player-retry').onclick = () => {
@@ -2570,6 +2575,17 @@
   let pipMode = false;
   let pipTop = false;
 
+  function clampOpacity(value) {
+    if (!Number.isFinite(value)) return 1;
+    return Math.min(1, Math.max(0.3, Math.round(value * 100) / 100));
+  }
+
+  function updateOpacityUi(value) {
+    const input = $('opacity');
+    if (!input) return;
+    input.value = String(Math.round(clampOpacity(value) * 100));
+  }
+
   function pipSupported() {
     return !!(window.lift && window.lift.pip);
   }
@@ -2599,6 +2615,7 @@
     if (!res || !res.active) { toast('Не удалось открыть маленькое окно'); return; }
     pipMode = true;
     pipTop = !!res.alwaysOnTop;
+    updateOpacityUi(res.opacity);
     closePanel();
     updatePipUi();
     showUi();

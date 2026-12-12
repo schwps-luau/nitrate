@@ -739,6 +739,19 @@ await check('компактное окно: поверх всех, оси нез
     window.resizeTo(620, small[1]);
     await new Promise((res) => setTimeout(res, 600));
     const free = [outerWidth, outerHeight];
+    /* The opacity slider belongs to the compact mode only. */
+    const slider = document.getElementById('opacity');
+    const wrap = document.querySelector('.opacity-wrap');
+    const wrapBox = wrap.getBoundingClientRect();
+    slider.value = '60';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((res) => setTimeout(res, 350));
+    const opacity = await window.lift.pip.state();
+    const sliderInfo = {
+      visible: getComputedStyle(wrap).display !== 'none',
+      fits: wrapBox.width > 40 && wrapBox.right <= innerWidth + 1,
+      value: slider.value
+    };
     document.getElementById('btn-pin').click();
     await new Promise((res) => setTimeout(res, 500));
     const unpinned = await window.lift.pip.state();
@@ -765,13 +778,16 @@ await check('компактное окно: поверх всех, оси нез
     await new Promise((res) => setTimeout(res, 300));
     const after = [outerWidth, outerHeight];
     const pipMode = document.body.classList.contains('pip-mode');
+    const sliderAfter = getComputedStyle(document.querySelector('.opacity-wrap')).display;
     window.LiftPlayer.close();
     await new Promise((res) => setTimeout(res, 300));
-    return { error: null, before, small, free, state, idleProbe, unpinned, again, againSize, pinned, after, pipMode };
+    return { error: null, before, small, free, state, idleProbe, opacity, sliderInfo, unpinned, again, againSize, pinned, after, pipMode, sliderAfter };
   })()`);
   assert(!r.error, r.error || '');
   assert(r.idleProbe.middle && r.idleProbe.edges && r.idleProbe.click,
     'бар реагирует на движение мыши: ' + JSON.stringify(r.idleProbe));
+  assert(r.sliderInfo.visible && r.sliderInfo.fits, 'ползунок прозрачности не виден или не влезает: ' + JSON.stringify(r.sliderInfo));
+  assert(Math.abs(r.opacity.opacity - 0.6) <= 0.02, 'прозрачность не применилась: ' + r.opacity.opacity);
   assert(r.state && r.state.active && r.state.alwaysOnTop, 'окно не закрепилось поверх всех');
   assert(r.small[0] < r.before[0] && r.small[1] < r.before[1], 'окно не сжалось: ' + r.small.join('x'));
   assert(Math.abs(r.free[0] - 620) <= 20, 'ширина не применилась: ' + r.free[0]);
@@ -781,6 +797,7 @@ await check('компактное окно: поверх всех, оси нез
   assert(Math.abs(r.againSize[0] - 620) <= 20, 'ширина не запомнилась: ' + r.againSize[0]);
   assert(r.pinned && r.pinned.alwaysOnTop, 'пин не включается обратно');
   assert(!r.pipMode, 'режим не выключился');
+  assert(r.sliderAfter === 'none', 'ползунок прозрачности остался вне PiP: ' + r.sliderAfter);
   assert(Math.abs(r.after[0] - r.before[0]) <= 2 && Math.abs(r.after[1] - r.before[1]) <= 2,
     'окно не вернулось к прежнему размеру: ' + r.before.join('x') + ' → ' + r.after.join('x'));
   let saved = 'файл не проверялся';
@@ -789,9 +806,10 @@ await check('компактное окно: поверх всех, оси нез
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert(Math.abs(data.rect.width - r.againSize[0]) <= 4, 'pip-state.json: ширина ' + data.rect.width);
     assert(data.alwaysOnTop === true, 'pip-state.json: пин не сохранился');
-    saved = `${data.rect.width}x${data.rect.height}, пин ${data.alwaysOnTop}`;
+    assert(Math.abs(data.opacity - 0.6) <= 0.02, 'pip-state.json: прозрачность ' + data.opacity);
+    saved = `${data.rect.width}x${data.rect.height}, пин ${data.alwaysOnTop}, прозрачность ${data.opacity}`;
   }
-  return `480→${r.small.join('x')}, бар только по клику, ширина 620 при той же высоте, пин вкл/выкл, повторный вход держит размер и пин, возврат ${r.after.join('x')} (${saved})`;
+  return `480→${r.small.join('x')}, бар только по клику, прозрачность ${r.opacity.opacity}, ширина 620 при той же высоте, пин вкл/выкл, повторный вход держит размер и пин, возврат ${r.after.join('x')} (${saved})`;
 });
 
 await check('вход в компакт из развёрнутого окна не раздувает его', async () => {
@@ -799,7 +817,9 @@ await check('вход в компакт из развёрнутого окна �
     window.lift.win.toggleMaximize();
     await new Promise((res) => setTimeout(res, 900));
     const before = [outerWidth, outerHeight];
+    const t0 = performance.now();
     await window.lift.pip.enter();
+    const enterMs = Math.round(performance.now() - t0);
     await new Promise((res) => setTimeout(res, 800));
     const small = [outerWidth, outerHeight];
     const pos = [screenX, screenY];
@@ -808,14 +828,15 @@ await check('вход в компакт из развёрнутого окна �
     const after = [outerWidth, outerHeight];
     window.lift.win.toggleMaximize();
     await new Promise((res) => setTimeout(res, 700));
-    return { error: null, before, small, pos, after };
+    return { error: null, before, enterMs, small, pos, after };
   })()`);
   assert(!r.error, r.error || '');
+  assert(r.enterMs <= 300, 'вход в компакт занял ' + r.enterMs + ' мс');
   assert(r.small[0] < r.before[0] - 40 && r.small[1] < r.before[1] - 40,
     'компакт открылся размером с развёрнутое окно: ' + r.small.join('x') + ' при ' + r.before.join('x'));
   assert(r.small[0] <= 1100, 'компакт слишком широкий: ' + r.small[0]);
   assert(Math.abs(r.after[0] - r.before[0]) <= 4, 'развёрнутое окно не вернулось: ' + r.after.join('x'));
-  return `развёрнуто ${r.before.join('x')} → компакт ${r.small.join('x')} @ ${r.pos.join(',')} → обратно ${r.after.join('x')}`;
+  return `вход ${r.enterMs} мс: развёрнуто ${r.before.join('x')} → компакт ${r.small.join('x')} @ ${r.pos.join(',')} → обратно ${r.after.join('x')}`;
 });
 
 

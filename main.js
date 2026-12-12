@@ -36,6 +36,7 @@ let win = null;
 let pipState = null;
 let pipRect = null;
 let pipTopPref = true;
+let pipOpacityPref = 1;
 let pipApplying = false;
 
 /* ------------------------------------------------------------------ state */
@@ -353,11 +354,20 @@ function readPipPrefs() {
     const data = JSON.parse(fs.readFileSync(pipStatePath(), 'utf8'));
     return {
       rect: data && data.rect ? data.rect : null,
-      alwaysOnTop: !data || data.alwaysOnTop !== false
+      alwaysOnTop: !data || data.alwaysOnTop !== false,
+      opacity: clampPipOpacity(data && data.opacity)
     };
   } catch {
-    return { rect: null, alwaysOnTop: true };
+    return { rect: null, alwaysOnTop: true, opacity: 1 };
   }
+}
+
+/* The compact window may fade, but never below the point where it is hard to
+   grab again, and never above full opacity. */
+function clampPipOpacity(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 1;
+  return Math.min(1, Math.max(0.3, Math.round(number * 100) / 100));
 }
 
 /* A saved compact rectangle may belong to a monitor that is gone. Keep the
@@ -383,7 +393,8 @@ function savePipPrefs() {
   try {
     fs.writeFileSync(pipStatePath(), JSON.stringify({
       rect: pipRect,
-      alwaysOnTop: pipTopPref
+      alwaysOnTop: pipTopPref,
+      opacity: pipOpacityPref
     }));
   } catch {
     /* read-only profile: the compact size is simply not remembered */
@@ -694,11 +705,12 @@ app.whenReady().then(async () => {
   /* Compact always-on-top player. One window and one <video>, so there is no
      second stream to buffer, no drift and no extra network. The normal
      rectangle is parked while the compact mode is active. */
-  ipcMain.handle('pip:enter', async (_event, payload) => {
-    if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false };
-    if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop() };
+  ipcMain.handle('pip:enter', (_event, payload) => {
+    if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false, opacity: 1 };
+    if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop(), opacity: pipOpacityPref };
     const prefs = readPipPrefs();
     pipTopPref = prefs.alwaysOnTop;
+    pipOpacityPref = prefs.opacity;
     const normal = win.getNormalBounds();
     const wasMaximized = win.isMaximized();
     const wasFullscreen = win.isFullScreen();
@@ -709,21 +721,6 @@ app.whenReady().then(async () => {
       alwaysOnTop: win.isAlwaysOnTop()
     };
     clearTimeout(windowStateTimer);
-    /* Windows restores a maximized/fullscreen window asynchronously and that
-       restore re-applies the old rectangle, so the compact bounds have to wait
-       for it. Without this the compact window came back big whenever the player
-       had been maximized before entering the mode. */
-    pipApplying = true;
-    if (wasFullscreen) win.setFullScreen(false);
-    if (wasMaximized) win.unmaximize();
-    if (wasFullscreen || wasMaximized) {
-      await new Promise((resolve) => {
-        const done = () => { clearTimeout(timer); resolve(); };
-        const timer = setTimeout(done, 800);
-        if (wasFullscreen) win.once('leave-full-screen', done);
-        else win.once('unmaximize', done);
-      });
-    }
     const width = Math.max(320, Math.round(Number(payload && payload.width) || 480));
     const height = Math.max(180, Math.round(Number(payload && payload.height) || 300));
     const area = screen.getDisplayMatching(normal).workArea;
@@ -743,17 +740,43 @@ app.whenReady().then(async () => {
           width: base.width,
           height: base.height
         };
+    pipApplying = true;
+    if (wasFullscreen) win.setFullScreen(false);
+    if (wasMaximized) win.unmaximize();
     win.setMinimumSize(320, 180);
     if (pipTopPref) win.setAlwaysOnTop(true, 'screen-saver');
     else win.setAlwaysOnTop(false);
+    win.setOpacity(pipOpacityPref);
     win.setBounds(rect);
-    /* Trust the rectangle we asked for, not getBounds() right after a restore. */
     pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     savePipPrefs();
-    pipApplying = false;
     win.show();
     win.focus();
-    return { active: true, alwaysOnTop: pipTopPref };
+
+    /* Windows restores a maximized/fullscreen window asynchronously and that
+       restore re-applies the old rectangle. The IPC reply is sent right away so
+       the button and the layout flip instantly; the rectangle is re-asserted
+       until the restore has landed instead of waiting for it up front. */
+    let tries = 0;
+    const settle = () => {
+      if (!win || win.isDestroyed() || !pipState) return;
+      const b = win.getBounds();
+      const matches = Math.abs(b.width - rect.width) <= 2 && Math.abs(b.height - rect.height) <= 2 &&
+        Math.abs(b.x - rect.x) <= 2 && Math.abs(b.y - rect.y) <= 2;
+      if (!matches && tries < 8) {
+        tries += 1;
+        win.setBounds(rect);
+        setTimeout(settle, 80);
+        return;
+      }
+      pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      pipApplying = false;
+    };
+    settle();
+    if (wasMaximized) win.once('unmaximize', () => { tries = 0; settle(); });
+    if (wasFullscreen) win.once('leave-full-screen', () => { tries = 0; settle(); });
+
+    return { active: true, alwaysOnTop: pipTopPref, opacity: pipOpacityPref };
   });
 
   ipcMain.handle('pip:exit', () => {
@@ -766,6 +789,7 @@ app.whenReady().then(async () => {
     }
     pipState = null;
     savePipPrefs();
+    win.setOpacity(1);
     if (saved.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
     else win.setAlwaysOnTop(false);
     win.setMinimumSize(1024, 640);
@@ -788,9 +812,22 @@ app.whenReady().then(async () => {
     return win.isAlwaysOnTop();
   });
 
+  ipcMain.handle('pip:opacity', (_event, value) => {
+    if (!win || win.isDestroyed()) return 1;
+    pipOpacityPref = clampPipOpacity(value);
+    if (pipState) {
+      win.setOpacity(pipOpacityPref);
+      savePipPrefs();
+    }
+    return pipOpacityPref;
+  });
+
   ipcMain.handle('pip:state', () => ({
     active: !!pipState,
-    alwaysOnTop: !!(win && !win.isDestroyed() && win.isAlwaysOnTop())
+    alwaysOnTop: !!(win && !win.isDestroyed() && win.isAlwaysOnTop()),
+    opacity: win && !win.isDestroyed() && typeof win.getOpacity === 'function'
+      ? win.getOpacity()
+      : pipOpacityPref
   }));
 
   ipcMain.on('window:control', (event, action) => {
