@@ -937,15 +937,16 @@ await check('полный экран и компакт выключают дру
   assert(!fromF11.pipMode && !fromF11.active, 'F11 не выключил компакт: ' + JSON.stringify(fromF11));
   assert(fromF11.size[0] >= 1400 && fromF11.size[1] >= 1000, 'F11 не развернул окно: ' + fromF11.size.join('x'));
 
-  /* Second F11 leaves fullscreen and must hand the compact player back. */
+  /* Second F11 leaves fullscreen for the normal window: the compact mode must
+     not come back on its own. */
   await setFull(false);
   const backRound = JSON.parse(await ev(`(async () => JSON.stringify({
     pipMode: document.body.classList.contains('pip-mode'),
     active: (await window.lift.pip.state()).active,
     size: [outerWidth, outerHeight]
   }))()`));
-  assert(backRound.pipMode && backRound.active, 'F11 не вернул компакт: ' + JSON.stringify(backRound));
-  assert(backRound.size[0] < 1200, 'компакт вернулся размером с окно: ' + backRound.size.join('x'));
+  assert(!backRound.pipMode && !backRound.active, 'F11 вернул компакт: ' + JSON.stringify(backRound));
+  assert(backRound.size[1] < 1000, 'окно осталось на весь экран: ' + backRound.size.join('x'));
 
   /* The opposite direction: entering the compact window from fullscreen. */
   await setFull(true);
@@ -985,6 +986,61 @@ await check('полный экран и компакт выключают дру
   })()`));
   assert(!home.pipMode && home.size[1] < 1000, 'окно не вернулось в оконный режим: ' + home.size.join('x'));
   return `компакт ${opened.size.join('x')} → F11 ${fromF11.size.join('x')} → второй F11 ${backRound.size.join('x')} → из полного ${backToPip.size.join('x')} → оконный ${home.size.join('x')}`;
+});
+
+
+await check('клавиши F и C в компактном окне', async () => {
+  const opened = JSON.parse(await ev(`(async () => {
+    await window.LiftPlayer.open({
+      id: 'pip-keys', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
+      playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
+        { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} }
+      ] }] },
+      season: 6, episode: 12, position: 0
+    }).catch(() => {});
+    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    await new Promise((res) => setTimeout(res, 400));
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 120));
+    }
+    await new Promise((res) => setTimeout(res, 500));
+    /* C must not open the drawer over the mini player. */
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }));
+    await new Promise((res) => setTimeout(res, 300));
+    return JSON.stringify({
+      pipMode: document.body.classList.contains('pip-mode'),
+      panelHidden: document.getElementById('player-panel').hidden
+    });
+  })()`));
+  assert(opened.pipMode, 'компакт не включился');
+  assert(opened.panelHidden, 'C открыла меню поверх компактного окна');
+
+  /* F is the same fullscreen as F11: it leaves the compact window. */
+  await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }))`);
+  await sleep(1200);
+  const withF = JSON.parse(await ev(`(async () => JSON.stringify({
+    pipMode: document.body.classList.contains('pip-mode'),
+    active: (await window.lift.pip.state()).active,
+    full: document.body.classList.contains('is-fullscreen'),
+    size: [outerWidth, outerHeight]
+  }))()`));
+  assert(!withF.pipMode && !withF.active, 'F не выключила компакт: ' + JSON.stringify(withF));
+  assert(withF.full && withF.size[1] >= 1000, 'F не включила полный экран: ' + JSON.stringify(withF));
+
+  await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }))`);
+  await sleep(1200);
+  const home = JSON.parse(await ev(`(async () => {
+    window.LiftPlayer.close();
+    await new Promise((res) => setTimeout(res, 400));
+    return JSON.stringify({
+      full: document.body.classList.contains('is-fullscreen'),
+      pipMode: document.body.classList.contains('pip-mode'),
+      size: [outerWidth, outerHeight]
+    });
+  })()`));
+  assert(!home.full && !home.pipMode && home.size[1] < 1000, 'F не вернула оконный режим: ' + JSON.stringify(home));
+  return `C не открыла меню, F ${withF.size.join('x')} → ${home.size.join('x')}`;
 });
 
 

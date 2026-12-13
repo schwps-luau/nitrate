@@ -375,6 +375,8 @@
   }
 
   function resetMedia() {
+    clearTimeout(waitingTimer);
+    waitingTimer = null;
     if (hls) { try { hls.destroy(); } catch {} hls = null; }
     if (dash) { try { dash.reset(); } catch {} dash = null; }
     if (subTrackEl) { try { video.removeChild(subTrackEl); } catch {} subTrackEl = null; }
@@ -391,6 +393,12 @@
     try { video.pause(); } catch {}
     video.removeAttribute('src');
     try { video.load(); } catch {}
+    /* The previous episode's timeline must not linger over the new one. */
+    seekPlayed.style.width = '0%';
+    seekBuffer.style.width = '0%';
+    seekThumb.style.left = '0%';
+    timeCurrent.textContent = '0:00';
+    timeTotal.textContent = '0:00';
     setTimeout(() => { suppressSave = false; }, 120);
   }
 
@@ -1513,6 +1521,9 @@
 
   function openPanel(tab, source) {
     if (!current && !seriesEpisodes.length) return;
+    /* The compact window is too small for the drawer: it would cover the whole
+       player. Settings stay available in the normal window. */
+    if (pipMode) return;
     if (panelOpen && panelSource === source && source) { closePanel(); return; }
     panelTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panelTab = tab || panelTab || 'video';
@@ -1646,6 +1657,7 @@
       btn.onclick = () => {
         if (!hls) return;
         const q = btn.dataset.q;
+        let saved = 'auto';
         if (q === 'auto') {
           hls.nextLevel = -1;
         } else {
@@ -1656,7 +1668,12 @@
              next fragment so the current one is never flushed mid-scene. */
           if (cur && next && next.height && cur.height && next.height < cur.height) hls.currentLevel = target;
           else hls.nextLevel = target;
+          if (next && next.height) saved = next.height;
         }
+        /* The choice survives the next episode and the next launch, instead of
+           silently falling back to Auto on every manifest. */
+        settings.quality = saved;
+        if (window.LiftStore) window.LiftStore.patchSettings({ quality: saved });
         panelBody.querySelectorAll('[data-q]').forEach((c) => c.classList.toggle('active', c === btn));
         renderQualityLabel();
       };
@@ -2542,24 +2559,35 @@
   };
   $('player-close-error').onclick = close;
 
+  const endDrag = (e) => {
+    dragging = false;
+    try {
+      if (e && e.pointerId !== undefined && seek.hasPointerCapture(e.pointerId)) {
+        seek.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+  };
   seek.addEventListener('pointerdown', (e) => { dragging = true; seek.setPointerCapture(e.pointerId); seekFromEvent(e); });
   seek.addEventListener('pointermove', (e) => { if (dragging) seekFromEvent(e); });
-  seek.addEventListener('pointerup', (e) => { dragging = false; seek.releasePointerCapture(e.pointerId); });
+  seek.addEventListener('pointerup', endDrag);
+  /* A cancelled drag (Esc, focus loss, touch abort) must not leave the bar in
+     drag mode: the next hover would scrub the video. */
+  seek.addEventListener('pointercancel', endDrag);
+  seek.addEventListener('lostpointercapture', () => { dragging = false; });
 
-  async function toggleFullscreen() {
+  /* One fullscreen for the whole app: F and F11 go through the main process,
+     which leaves the compact window first. A DOM-only fullscreen on top of a
+     window fullscreen used to swallow the first keypress. */
+  function toggleWindowFullscreen() {
     if (player.hidden) return;
-    /* The compact window and fullscreen are alternatives. */
-    if (pipMode) await exitPip();
-    if (!document.fullscreenElement) {
-      player.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
-    }
+    const on = document.body.classList.contains('is-fullscreen');
+    window.lift.win.fullscreen(!on);
   }
 
+  /* An incoming DOM fullscreen (shortcut, devtools) must not stack on the
+     compact window. */
   document.addEventListener('fullscreenchange', () => {
-    const on = !!document.fullscreenElement;
-    if (on && pipMode) dropPip();
+    if (document.fullscreenElement && pipMode) dropPip();
   });
 
   /* ------------------------------------------------------ picture in picture */
@@ -2655,20 +2683,11 @@
     }
   }
 
-  /* Main owns the compact window: it is the one that leaves the mode when F11
-     goes fullscreen and brings it back on the second F11, so the player only
-     mirrors the state it is told about. */
+  /* The main process leaves the compact mode on its own when F11 goes
+     fullscreen; the player only has to drop its compact chrome on the news. */
   if (pipSupported() && window.lift.pip.onChange) {
     window.lift.pip.onChange((state) => {
-      if (!state) return;
-      if (state.active) {
-        pipMode = true;
-        pipTop = !!state.alwaysOnTop;
-        updateOpacityUi(state.opacity);
-        updatePipUi();
-        return;
-      }
-      if (!pipMode) return;
+      if (!state || state.active || !pipMode) return;
       pipMode = false;
       pipTop = false;
       updatePipUi();
@@ -2757,7 +2776,7 @@
     else if (k === 'ArrowUp') { e.preventDefault(); setVolume(video.volume + 0.05); }
     else if (k === 'ArrowDown') { e.preventDefault(); setVolume(video.volume - 0.05); }
     else if (k === 'm' || k === 'M') { toggleMute(); }
-    else if (k === 'f' || k === 'F') { toggleFullscreen(); }
+    else if (k === 'f' || k === 'F') { toggleWindowFullscreen(); }
     else if (k === 'c' || k === 'C') { openPanel('subs', 'key-c'); }
     else if (k === 'n' && e.shiftKey) { nextEpisode(); }
     else if (k === 'p' && e.shiftKey) { prevEpisode(); }

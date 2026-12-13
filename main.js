@@ -38,9 +38,6 @@ let pipRect = null;
 let pipTopPref = true;
 let pipOpacityPref = 1;
 let pipApplying = false;
-/* True while the current fullscreen session was started by leaving the compact
-   mode, so that leaving fullscreen can hand the compact player back. */
-let fullscreenFromPip = false;
 
 /* ------------------------------------------------------------------ state */
 
@@ -404,12 +401,25 @@ function savePipPrefs() {
   }
 }
 
+/* Dragging the opacity slider fires dozens of input events; writing the small
+   prefs file on every one of them blocks the main process. */
+let pipPrefsTimer = null;
+function schedulePipPrefsSave() {
+  clearTimeout(pipPrefsTimer);
+  pipPrefsTimer = setTimeout(savePipPrefs, 220);
+}
+
 /* Leaving the compact mode restores the parked rectangle. The fullscreen path
    opts out of re-applying a saved fullscreen, because F11 is switching the
    screen mode on right now and would otherwise undo its own keypress. */
 function leavePipMode(restoreFullscreen = true) {
-  if (!win || win.isDestroyed() || !pipState) return { active: false, alwaysOnTop: false };
+  if (!pipState) return { active: false, alwaysOnTop: false };
   const saved = pipState;
+  if (!win || win.isDestroyed()) {
+    pipState = null;
+    pipApplying = false;
+    return { active: false, alwaysOnTop: false };
+  }
   /* Freeze the size and position the user actually left the mode with. */
   if (!pipApplying) {
     const live = win.getBounds();
@@ -436,7 +446,6 @@ function leavePipMode(restoreFullscreen = true) {
 function enterPipMode(payload) {
   if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false, opacity: 1 };
   if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop(), opacity: pipOpacityPref };
-  fullscreenFromPip = false;
   const prefs = readPipPrefs();
   pipTopPref = prefs.alwaysOnTop;
   pipOpacityPref = prefs.opacity;
@@ -493,6 +502,16 @@ function enterPipMode(payload) {
     const matches = Math.abs(b.width - rect.width) <= 2 && Math.abs(b.height - rect.height) <= 2 &&
       Math.abs(b.x - rect.x) <= 2 && Math.abs(b.y - rect.y) <= 2;
     if (!matches && tries < 8) {
+      /* A restore of the parked window lands far away from the compact
+         rectangle; a small difference means the user is already dragging the
+         mini window, and fighting the pointer would snap it back. */
+      const restored = b.width > rect.width + 200 || b.height > rect.height + 200;
+      if (!restored) {
+        pipRect = { x: b.x, y: b.y, width: b.width, height: b.height };
+        pipApplying = false;
+        savePipPrefs();
+        return;
+      }
       tries += 1;
       win.setBounds(rect);
       setTimeout(settle, 80);
@@ -510,29 +529,15 @@ function enterPipMode(payload) {
 
 /* Fullscreen and the compact window are alternatives. F11, the window controls
    and the recognition of a saved fullscreen all go through here, so the mode
-   is always left before the screen mode changes. */
+   is always left before the screen mode changes — and leaving fullscreen never
+   brings the compact window back on its own. */
 function setWindowFullscreen(on) {
   if (!win || win.isDestroyed()) return;
   if (on && pipState) {
     const result = leavePipMode(false);
     win.webContents.send('pip:changed', result);
-    /* The compact mode was traded for fullscreen: leaving fullscreen again
-       brings the compact player back instead of dumping the user into the
-       desktop-sized window. */
-    fullscreenFromPip = true;
   }
   win.setFullScreen(!!on);
-}
-
-function restorePipAfterFullscreen() {
-  if (!fullscreenFromPip) return;
-  fullscreenFromPip = false;
-  if (!win || win.isDestroyed() || pipState) return;
-  const result = enterPipMode();
-  /* The user is leaving fullscreen right now, so the parked fullscreen must not
-     be restored the next time the compact mode closes. */
-  if (pipState) pipState.fullscreen = false;
-  if (result.active) win.webContents.send('pip:changed', result);
 }
 
 let windowStateTimer = null;
@@ -540,18 +545,18 @@ let windowStateTimer = null;
 function saveWindowState() {
   if (!win || win.isDestroyed()) return;
   if (GHOST_WINDOW || HIDDEN_WINDOW) return;
-  if (pipState) {
-    savePipPrefs();
-    return;
-  }
-  const b = win.getNormalBounds();
+  /* The live rectangle is the small one while the compact mode is active, so
+     the parked rectangle is what the next launch must reuse. */
+  const compact = pipState;
+  if (compact) savePipPrefs();
+  const b = compact ? compact.bounds : win.getNormalBounds();
   const data = {
     x: b.x,
     y: b.y,
     width: b.width,
     height: b.height,
-    maximized: win.isMaximized(),
-    fullscreen: win.isFullScreen()
+    maximized: compact ? !!compact.maximized : win.isMaximized(),
+    fullscreen: compact ? !!compact.fullscreen : win.isFullScreen()
   };
   try {
     fs.writeFileSync(windowStatePath(), JSON.stringify(data));
@@ -622,9 +627,6 @@ function createWindow() {
   win.on('unmaximize', scheduleWindowStateSave);
   win.on('enter-full-screen', scheduleWindowStateSave);
   win.on('leave-full-screen', scheduleWindowStateSave);
-  /* Leaving fullscreen hands the compact player back when it was the mode the
-     fullscreen session came from. */
-  win.on('leave-full-screen', restorePipAfterFullscreen);
   win.on('close', saveWindowState);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -859,7 +861,7 @@ app.whenReady().then(async () => {
     pipOpacityPref = clampPipOpacity(value);
     if (pipState) {
       win.setOpacity(pipOpacityPref);
-      savePipPrefs();
+      schedulePipPrefsSave();
     }
     return pipOpacityPref;
   });
