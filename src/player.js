@@ -2510,7 +2510,6 @@
   $('volume').oninput = (e) => setVolume(Number(e.target.value));
   $('btn-episodes').onclick = () => openPanel('episodes', 'episodes');
   $('btn-settings').onclick = () => { if (panelOpen) closePanel(); else openPanel(panelTab || 'video', 'settings'); };
-  $('btn-full').onclick = toggleFullscreen;
   $('btn-pip').onclick = enterPip;
   $('btn-pin').onclick = togglePipTop;
   $('opacity').addEventListener('input', (e) => {
@@ -2562,10 +2561,6 @@
   document.addEventListener('fullscreenchange', () => {
     const on = !!document.fullscreenElement;
     if (on && pipMode) dropPip();
-    const btn = $('btn-full');
-    setIcon(btn, on ? 'collapse' : 'expand');
-    btn.title = on ? 'Выйти из полного экрана (F)' : 'Полный экран (F)';
-    btn.setAttribute('aria-label', btn.title);
   });
 
   /* ------------------------------------------------------ picture in picture */
@@ -2700,7 +2695,6 @@
     if (lastFocus && lastFocus.isConnected) lastFocus.focus({ preventScroll: true });
     lastFocus = null;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    setIcon($('btn-full'), 'expand');
     current = null;
     seriesEpisodes = [];
     currentIndex = -1;
@@ -2783,7 +2777,6 @@
     applyPlayerOpacity();
     video.playbackRate = normalizeSpeed(s.speed || 1);
     setPill($('btn-speed'), fmtSpeed(normalizeSpeed(s.speed || 1)));
-    setIcon($('btn-full'), 'expand');
     toastEl.hidden = true;
   }
 

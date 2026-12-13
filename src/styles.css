@@ -2355,8 +2355,7 @@ body.route-in #view { animation: routeIn .28s var(--ease) both; }
    The top strip moves the window, the dock is tightened for small sizes. */
 #btn-pin { display: none; }
 body.pip-mode #btn-pin { display: inline-grid; }
-body.pip-mode #btn-settings,
-body.pip-mode #btn-full { display: none; }
+body.pip-mode #btn-settings { display: none; }
 body.pip-mode #player .player-top { -webkit-app-region: drag; }
 body.pip-mode #player .player-top button { -webkit-app-region: no-drag; }
 body.pip-mode #player .player-dock { padding: 8px 10px; }
