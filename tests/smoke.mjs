@@ -644,12 +644,14 @@ await check('просмотр сразу отмечает серию, ползу
     const text = body ? body.textContent : '';
     const sections = [...document.querySelectorAll('.panel-section-head span')].map((x) => x.textContent);
     const pipBtn = document.getElementById('btn-pip');
+    const seekBuf = getComputedStyle(document.getElementById('seek-buffer')).backgroundColor;
     window.LiftPlayer.close();
     await new Promise((res) => setTimeout(res, 150));
     /* Leave no panel chips behind: later checks look at the active chip. */
     const bodyLeft = document.querySelector('.panel-body');
     if (bodyLeft) bodyLeft.innerHTML = '';
     return { error: null, watched, mark, sections, hasOpacity: /Прозрачность меню/.test(text),
+      hasBufferRow: /Буфер/.test(text), seekBuf,
       hasPip: !!pipBtn, pipTitle: pipBtn ? pipBtn.title : '' };
   })()`);
   assert(!r.error, r.error || '');
@@ -657,9 +659,13 @@ await check('просмотр сразу отмечает серию, ползу
   assert(r.watched, 'серия не отметилась просмотренной после 31 минуты');
   assert(r.mark, 'галочка на карточке не включилась');
   assert(!r.hasOpacity, 'ползунок «Прозрачность меню» остался в настройках');
+  assert(!r.hasBufferRow, 'строка «Буфер» осталась в меню плеера');
+  const bufRgb = (r.seekBuf.match(/\d+(\.\d+)?/g) || []).map(Number);
+  assert(bufRgb.length >= 3 && bufRgb[1] > bufRgb[0] && bufRgb[1] > bufRgb[2],
+    'полоса буфера не зелёная: ' + r.seekBuf);
   assert(!r.sections.includes('Интерфейс'), 'секция «Интерфейс» осталась: ' + r.sections.join(', '));
   assert(r.hasPip, 'кнопки «Картинка в картинке» нет в плеере');
-  return 'карточка серии обновилась сразу, секции: ' + r.sections.join(' / ') + ', PiP: ' + r.pipTitle;
+  return 'карточка серии обновилась сразу, буфер ' + r.seekBuf + ', секции: ' + r.sections.join(' / ') + ', PiP: ' + r.pipTitle;
 });
 
 

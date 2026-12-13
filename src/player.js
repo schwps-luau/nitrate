@@ -873,7 +873,6 @@
   let eqSaveTimer = null;
   let subSaveTimer = null;
   let speedSaveTimer = null;
-  let bufferTimer = 0;
 
   /* Subtitle styling. The native cue renderer ignores almost everything, so the
      cues are read from a hidden track and painted into .subs-box ourselves. */
@@ -1517,8 +1516,6 @@
   function closePanel() {
     if (!panelOpen) return;
     closeColorPicker();
-    clearInterval(bufferTimer);
-    bufferTimer = 0;
     panelOpen = false;
     panelSource = '';
     panel.hidden = true;
@@ -1598,11 +1595,6 @@
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Качество</span><em>' + (autoActive ? 'авто' : 'выбрано') + '</em></div>' +
         '<div class="chips">' + qualityChips + '</div>' +
-        '<div class="buf" id="buf-line">' +
-          '<div class="buf-top"><span>Буфер</span><b id="buf-end">—</b></div>' +
-          '<div class="buf-bar"><i id="buf-fill"></i></div>' +
-          '<div class="buf-meta" id="buf-meta">загрузка</div>' +
-        '</div>' +
       '</div>' +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Скорость</span><em id="speed-val">' + fmtSpeed(speed) + '</em></div>' +
@@ -1663,44 +1655,6 @@
         }, 160);
       };
     }
-
-    /* Buffer health: where the downloaded window ends, plus the rendition. */
-    clearInterval(bufferTimer);
-    const bufLine = panelBody.querySelector('#buf-line');
-    const bufEnd = panelBody.querySelector('#buf-end');
-    const bufFill = panelBody.querySelector('#buf-fill');
-    const bufMeta = panelBody.querySelector('#buf-meta');
-    const tc = (sec) => {
-      const v = Math.max(0, Math.floor(Number(sec) || 0));
-      const h = Math.floor(v / 3600);
-      const m = Math.floor((v % 3600) / 60);
-      const s = v % 60;
-      return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(s).padStart(2, '0');
-    };
-    const paintBuffer = () => {
-      if (!bufLine || bufLine.isConnected === false) { clearInterval(bufferTimer); bufferTimer = 0; return; }
-      const t = Number(video.currentTime) || 0;
-      let end = 0;
-      try {
-        for (let i = 0; i < video.buffered.length; i++) {
-          const s = video.buffered.start(i);
-          const e = video.buffered.end(i);
-          if (s <= t + 0.5 && e >= t) end = Math.max(end, e);
-        }
-        if (!end) for (let i = 0; i < video.buffered.length; i++) end = Math.max(end, video.buffered.end(i));
-      } catch {}
-      const ahead = Math.max(0, end - t);
-      const level = hls && hls.levels && hls.currentLevel >= 0 ? hls.levels[hls.currentLevel] : null;
-      const q = level && level.height ? level.height + 'p' : '—';
-      const cls = ahead > 40 ? 'good' : ahead > 12 ? 'ok' : 'low';
-      bufLine.className = 'buf ' + cls;
-      if (bufEnd) bufEnd.textContent = end > 0 ? tc(end) : '—';
-      if (bufFill) bufFill.style.width = Math.max(2, Math.min(100, (ahead / 60) * 100)) + '%';
-      if (bufMeta) bufMeta.textContent = q + (hls && hls.autoLevelEnabled ? ' · авто' : ' · выбрано') +
-        (end > 0 ? ' · ' + Math.round(ahead) + ' с вперёд' : '');
-    };
-    paintBuffer();
-    bufferTimer = setInterval(paintBuffer, 1000);
 
     panelBody.querySelectorAll('[data-fit]').forEach((btn) => {
       btn.onclick = () => {
@@ -2388,13 +2342,14 @@
     seek.setAttribute('aria-valuenow', String(dur ? Math.round((cur / dur) * 100) : 0));
     seek.setAttribute('aria-valuetext', fmt(cur) + ' из ' + (dur ? fmt(dur) : '0:00'));
     try {
-      if (video.buffered.length) {
-        let end = 0;
-        for (let i = 0; i < video.buffered.length; i++) {
-          if (video.buffered.start(i) <= cur && video.buffered.end(i) >= cur) end = video.buffered.end(i);
-        }
-        seekBuffer.style.width = dur ? (end / dur) * 100 + '%' : '0%';
+      let end = 0;
+      const ranges = video.buffered;
+      for (let i = 0; i < ranges.length; i++) {
+        if (ranges.start(i) <= cur + 0.5 && ranges.end(i) >= cur) end = Math.max(end, ranges.end(i));
       }
+      /* The green tail is the downloaded window; it never shrinks behind the
+         playhead, because the white fill is drawn on top of it. */
+      seekBuffer.style.width = dur && end > cur ? Math.max(pct, (end / dur) * 100) + '%' : pct + '%';
     } catch {}
   }
 
