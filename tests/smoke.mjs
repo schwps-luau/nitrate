@@ -695,9 +695,19 @@ await check('масштаб по осям, скорость в «×», авто�
     const marks = [...body.querySelectorAll('.speed-marks span')].map((s) => s.textContent);
     const autoInVideo = !!body.querySelector('[data-autonext]');
 
-    if (scaleX) { scaleX.value = '150'; scaleX.dispatchEvent(new Event('input')); }
-    if (scaleY) { scaleY.value = '80'; scaleY.dispatchEvent(new Event('input')); }
+    if (scaleX) { scaleX.value = '50'; scaleX.dispatchEvent(new Event('input')); }
+    if (scaleY) { scaleY.value = '-20'; scaleY.dispatchEvent(new Event('input')); }
     const transform = document.getElementById('video').style.transform;
+    const outX = (body.querySelector('#scale-x-val') || {}).textContent || '';
+    const outY = (body.querySelector('#scale-y-val') || {}).textContent || '';
+    const activeCustom = (body.querySelector('[data-fit].active') || {}).textContent || '';
+    const chipsAfter = [...body.querySelectorAll('[data-fit]')].map((b) => b.textContent);
+
+    body.querySelector('[data-fit="fill"]').click();
+    await new Promise((res) => setTimeout(res, 250));
+    const resetTransform = document.getElementById('video').style.transform;
+    const outXAfter = (document.querySelector('#scale-x-val') || {}).textContent || '';
+    const activeAfter = (document.querySelector('[data-fit].active') || {}).textContent || '';
 
     document.querySelector('.panel-tab[data-tab="episodes"]').click();
     await new Promise((res) => setTimeout(res, 250));
@@ -708,6 +718,7 @@ await check('масштаб по осям, скорость в «×», авто�
     return JSON.stringify({
       chips, hasEm: !!(scaleHead && scaleHead.querySelector('em')),
       hasScaleX: !!scaleX, hasScaleY: !!scaleY, transform,
+      outX, outY, activeCustom, chipsAfter, resetTransform, outXAfter, activeAfter,
       speedVal, marks, autoInVideo, autoInEpisodes
     });
   })()`));
@@ -716,6 +727,13 @@ await check('масштаб по осям, скорость в «×», авто�
     'названия масштаба: ' + r.chips.join(' / '));
   assert(!r.hasEm, 'техническая подпись (contain/fill) осталась у масштаба');
   assert(/scale\(1\.5, 0\.8\)/.test(r.transform), 'ползунки не растянули видео: ' + r.transform);
+  assert(r.outX === '+50%' && r.outY === '−20%', 'ползунки показывают не смещение: ' + r.outX + ' / ' + r.outY);
+  assert(r.activeCustom === 'Своё', 'масштаб ползунками не включил режим «Своё»: ' + r.activeCustom);
+  assert(r.chipsAfter.join(' / ') === 'По размеру / Убрать полосы / Растянуть / Своё',
+    'чипы после ползунков: ' + r.chipsAfter.join(' / '));
+  assert(!r.resetTransform, 'смена режима не сбросила смещение: ' + r.resetTransform);
+  assert(r.outXAfter === '0%' && r.activeAfter === 'Растянуть',
+    'после «Растянуть»: ' + r.outXAfter + ' / ' + r.activeAfter);
   assert(/×$/.test(r.speedVal), 'скорость не в «×»: ' + r.speedVal);
   assert(r.marks.join(' ') === '0,25× 1× 3×', 'подписи скорости: ' + r.marks.join(' '));
   assert(!r.autoInVideo, '«Следующая серия» осталась во вкладке «Видео»');
@@ -1041,6 +1059,27 @@ await check('клавиши F и C в компактном окне', async () =
   })()`));
   assert(!home.full && !home.pipMode && home.size[1] < 1000, 'F не вернула оконный режим: ' + JSON.stringify(home));
   return `C не открыла меню, F ${withF.size.join('x')} → ${home.size.join('x')}`;
+});
+
+
+await check('без входа в Lift нет поддельного профиля', async () => {
+  const r = JSON.parse(await ev(`(async () => {
+    location.hash = '#/settings';
+    await new Promise((res) => setTimeout(res, 900));
+    return JSON.stringify({
+      hasForm: !!document.getElementById('acc-login'),
+      hasLogout: !!document.getElementById('acc-logout'),
+      localNote: !!document.querySelector('.account-local'),
+      chip: (document.getElementById('nav-account-name') || {}).textContent,
+      sub: (document.getElementById('nav-account-sub') || {}).textContent
+    });
+  })()`));
+  assert(r.hasForm, 'формы входа нет');
+  assert(!r.hasLogout, 'показана кнопка «Выйти» без входа в Lift');
+  assert(!r.localNote, 'лишняя пометка о локальных данных');
+  assert(r.chip === 'Войти' && r.sub === 'вход в Lift',
+    'значок аккаунта притворяется входом: ' + r.chip + ' / ' + r.sub);
+  return `форма без «Выйти», значок «${r.chip} · ${r.sub}»`;
 });
 
 

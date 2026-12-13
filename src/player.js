@@ -1013,13 +1013,32 @@
   }
 
   /* The picture can be stretched on each axis on its own, on top of the fit
-     mode: 100 % is the untouched frame, 50–200 % covers zoom and squeeze. */
+     mode. The sliders show an offset, not an absolute size: 0 % is the
+     untouched frame of the current fit, +25 % stretches, −20 % squeezes. */
   const SCALE_MIN = 50;
   const SCALE_MAX = 200;
+  const SCALE_OFFSET_MIN = SCALE_MIN - 100;
+  const SCALE_OFFSET_MAX = SCALE_MAX - 100;
   function clampScale(value) {
     const n = Number(value);
     if (!isFinite(n) || n <= 0) return 100;
     return Math.max(SCALE_MIN, Math.min(SCALE_MAX, Math.round(n)));
+  }
+  function scaleOffset(absolute) {
+    return clampScale(absolute) - 100;
+  }
+  function clampOffset(value) {
+    const n = Number(value);
+    if (!isFinite(n)) return 0;
+    return Math.max(SCALE_OFFSET_MIN, Math.min(SCALE_OFFSET_MAX, Math.round(n)));
+  }
+  function fmtOffset(offset) {
+    return (offset > 0 ? '+' : offset < 0 ? '−' : '') + Math.abs(offset) + '%';
+  }
+  /* Any non-zero offset is a mode of its own: the chosen fit stays the base,
+     but the chips show «Своё» because the picture no longer matches it. */
+  function hasCustomScale() {
+    return clampScale(settings.videoScaleX) !== 100 || clampScale(settings.videoScaleY) !== 100;
   }
 
   function applyVideoFit() {
@@ -1028,6 +1047,31 @@
     const sx = clampScale(settings.videoScaleX) / 100;
     const sy = clampScale(settings.videoScaleY) / 100;
     video.style.transform = sx === 1 && sy === 1 ? '' : 'scale(' + sx + ', ' + sy + ')';
+  }
+
+  /* Dragging a scale slider flips the visible mode to «Своё» at once, without
+     rebuilding the drawer under the pointer. */
+  function syncScaleChips() {
+    if (!panelOpen) return;
+    const anchor = panelBody.querySelector('[data-fit="contain"]');
+    const box = anchor ? anchor.parentElement : null;
+    if (!box) return;
+    const custom = hasCustomScale();
+    let chip = box.querySelector('[data-fit="custom"]');
+    if (custom) {
+      if (!chip) {
+        chip = document.createElement('button');
+        chip.className = 'chip';
+        chip.dataset.fit = 'custom';
+        chip.textContent = 'Своё';
+        box.appendChild(chip);
+      }
+      box.querySelectorAll('[data-fit]').forEach((b) => b.classList.toggle('active', b === chip));
+      return;
+    }
+    if (chip) chip.remove();
+    const fit = String(settings.videoFit || 'contain');
+    box.querySelectorAll('[data-fit]').forEach((b) => b.classList.toggle('active', b.dataset.fit === fit));
   }
 
   /* The player menu and its buttons share one alpha so the live backdrop stays
@@ -1595,16 +1639,17 @@
     const speed = normalizeSpeed(video.playbackRate || 1);
 
     const fit = String(settings.videoFit || 'contain');
+    const customScale = hasCustomScale();
     const FIT_MODES = [
       ['contain', 'По размеру'],
       ['cover', 'Убрать полосы'],
       ['fill', 'Растянуть']
     ];
     const fitChips = FIT_MODES.map(([id, label]) =>
-      '<button class="chip' + (fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
-    ).join('');
-    const scaleX = clampScale(settings.videoScaleX);
-    const scaleY = clampScale(settings.videoScaleY);
+      '<button class="chip' + (!customScale && fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
+    ).join('') + (customScale ? '<button class="chip active" data-fit="custom">Своё</button>' : '');
+    const offsetX = scaleOffset(settings.videoScaleX);
+    const offsetY = scaleOffset(settings.videoScaleY);
 
     const presetChips = COLOR_PRESETS.map(([id, label]) =>
       '<button class="chip' + (cg.preset === id ? ' active' : '') + '" data-color="' + id + '">' + label + '</button>'
@@ -1638,13 +1683,13 @@
         '<div class="chips">' + fitChips + '</div>' +
         '<div class="panel-slider">' +
           '<label for="scale-x">Ширина</label>' +
-          '<output id="scale-x-val">' + scaleX + '%</output>' +
-          '<input id="scale-x" type="range" min="' + SCALE_MIN + '" max="' + SCALE_MAX + '" step="1" value="' + scaleX + '" aria-label="Масштаб по ширине" />' +
+          '<output id="scale-x-val">' + fmtOffset(offsetX) + '</output>' +
+          '<input id="scale-x" type="range" min="' + SCALE_OFFSET_MIN + '" max="' + SCALE_OFFSET_MAX + '" step="1" value="' + offsetX + '" aria-label="Растяжение по ширине" />' +
         '</div>' +
         '<div class="panel-slider">' +
           '<label for="scale-y">Высота</label>' +
-          '<output id="scale-y-val">' + scaleY + '%</output>' +
-          '<input id="scale-y" type="range" min="' + SCALE_MIN + '" max="' + SCALE_MAX + '" step="1" value="' + scaleY + '" aria-label="Масштаб по высоте" />' +
+          '<output id="scale-y-val">' + fmtOffset(offsetY) + '</output>' +
+          '<input id="scale-y" type="range" min="' + SCALE_OFFSET_MIN + '" max="' + SCALE_OFFSET_MAX + '" step="1" value="' + offsetY + '" aria-label="Растяжение по высоте" />' +
         '</div>' +
       '</div>' +
       '<div class="panel-section">' +
@@ -1696,9 +1741,19 @@
 
     panelBody.querySelectorAll('[data-fit]').forEach((btn) => {
       btn.onclick = () => {
-        settings.videoFit = btn.dataset.fit;
+        const id = btn.dataset.fit;
+        if (id === 'custom') return;
+        /* A delayed slider save must not write the old offset back over the
+           reset that this click is doing. */
+        clearTimeout(scaleSaveTimer);
+        settings.videoFit = id;
+        /* A fit mode starts clean: offsets belong to the «Своё» mode. */
+        settings.videoScaleX = 100;
+        settings.videoScaleY = 100;
         applyVideoFit();
-        if (window.LiftStore) window.LiftStore.patchSettings({ videoFit: btn.dataset.fit });
+        if (window.LiftStore) {
+          window.LiftStore.patchSettings({ videoFit: id, videoScaleX: 100, videoScaleY: 100 });
+        }
         renderPanel();
       };
     });
@@ -1709,10 +1764,12 @@
       if (!range) return;
       const key = axis === 'x' ? 'videoScaleX' : 'videoScaleY';
       range.oninput = () => {
-        const value = clampScale(range.value);
+        const offset = clampOffset(range.value);
+        const value = 100 + offset;
         settings[key] = value;
-        if (out) out.textContent = value + '%';
+        if (out) out.textContent = fmtOffset(offset);
         applyVideoFit();
+        syncScaleChips();
         clearTimeout(scaleSaveTimer);
         scaleSaveTimer = setTimeout(() => {
           if (window.LiftStore) window.LiftStore.patchSettings({ [key]: value });

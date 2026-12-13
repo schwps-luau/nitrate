@@ -791,13 +791,20 @@
     if (!token) throw new Error('Сервер Lift не вернул токен входа');
     const user = (raw && (raw.user || raw.profile)) || {};
     const name = String(user.name || user.username || user.nickname || email.split('@')[0]).trim();
+    /* The API answers with seconds in some builds and milliseconds in others;
+       reading a seconds value as milliseconds would mark a fresh token as long
+       expired and the account screen would offer a second login. */
+    const rawExpiry = Number((raw && (raw.expiresAt || raw.expires_at)) || 0) || 0;
+    const expiresAt = rawExpiry
+      ? (rawExpiry < 1e12 ? rawExpiry * 1000 : rawExpiry)
+      : jwtExpiry(token);
     state.official = {
       token,
       email,
       name,
       userId: user.id || (raw && raw.userId) || null,
       savedAt: Date.now(),
-      expiresAt: Number((raw && (raw.expiresAt || raw.expires_at)) || 0) || jwtExpiry(token)
+      expiresAt
     };
     await bindOfficialAccount(email, name);
     saveState();
@@ -1228,16 +1235,21 @@
     const chip = document.getElementById('nav-account');
     if (!chip) return;
     const official = officialSession();
-    const acc = currentAccount();
     const name = document.getElementById('nav-account-name');
     const avatar = document.getElementById('nav-account-avatar');
-    const label = displayName(official ? (official.name || official.email) : (acc ? (acc.name || acc.email) : ''));
-    chip.classList.toggle('signed-in', !!(official || acc || profileName()));
+    /* Only a real Lift session counts as signed in. A local Nitrate profile
+       (sync code) keeps the chip at «Войти» instead of posing as a login. */
+    const label = official
+      ? displayName(official.name || official.email)
+      : displayName(profileName());
+    chip.classList.toggle('signed-in', !!label);
     chip.title = label ? 'Аккаунт: ' + label : 'Войти в аккаунт';
+    const sub = document.getElementById('nav-account-sub');
+    if (sub) sub.textContent = official ? 'синхронизация' : 'вход в Lift';
     if (name) name.textContent = label || 'Войти';
     if (avatar) {
       avatar.classList.toggle('has-img', !!settings().avatar);
-      avatar.innerHTML = (official || acc || profileName()) ? avatarContent(label) : icon('user', 'xs');
+      avatar.innerHTML = label ? avatarContent(label) : icon('user', 'xs');
     }
   }
 
@@ -3218,18 +3230,9 @@
               <div id="acc-status" class="setting-value"></div>
             ` : `
               <div class="setting-desc">Войдите в аккаунт Lift, чтобы продолжить просмотр с телефона на компьютере и наоборот. Это тот же аккаунт, что в оригинальном приложении.</div>
-              ${acc ? `
-                <div class="account-head" style="margin-top:14px">
-                  <div class="account-avatar${settings().avatar ? ' has-img' : ''}">${avatarContent(acc.name || acc.email)}</div>
-                  <div class="account-id">
-                    <div class="setting-label">${esc(displayName(acc.name || acc.email))}</div>
-                    <div class="setting-value">${esc(acc.email)}</div>
-                  </div>
-                  <button class="btn small" id="acc-logout">Выйти</button>
-                </div>
-              ` : ''}
+              ${acc ? `<div class="account-local">Локальные данные Nitrate сохранены для <b>${esc(acc.email)}</b>. Вход в Lift не выполнен — после входа этот прогресс синхронизируется с телефоном.</div>` : ''}
               <div class="account-form">
-                <input id="acc-email" type="email" placeholder="E-mail Lift" autocomplete="username">
+                <input id="acc-email" type="email" placeholder="E-mail Lift" autocomplete="username" value="${acc ? esc(acc.email) : ''}">
                 <input id="acc-pass" type="password" placeholder="Пароль Lift" autocomplete="current-password">
                 <div class="account-actions">
                   <button class="btn primary" id="acc-login">Войти в Lift</button>
