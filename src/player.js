@@ -2548,8 +2548,10 @@
   seek.addEventListener('pointermove', (e) => { if (dragging) seekFromEvent(e); });
   seek.addEventListener('pointerup', (e) => { dragging = false; seek.releasePointerCapture(e.pointerId); });
 
-  function toggleFullscreen() {
+  async function toggleFullscreen() {
     if (player.hidden) return;
+    /* The compact window and fullscreen are alternatives. */
+    if (pipMode) await exitPip();
     if (!document.fullscreenElement) {
       player.requestFullscreen().catch(() => {});
     } else {
@@ -2559,6 +2561,7 @@
 
   document.addEventListener('fullscreenchange', () => {
     const on = !!document.fullscreenElement;
+    if (on && pipMode) dropPip();
     const btn = $('btn-full');
     setIcon(btn, on ? 'collapse' : 'expand');
     btn.title = on ? 'Выйти из полного экрана (F)' : 'Полный экран (F)';
@@ -2610,6 +2613,10 @@
     if (player.hidden || !current) return;
     if (!pipSupported()) { toast('Маленькое окно недоступно'); return; }
     if (pipMode) { await exitPip(); return; }
+    /* Entering the compact window leaves every fullscreen mode behind. */
+    if (document.fullscreenElement) {
+      try { await document.exitFullscreen(); } catch {}
+    }
     let res = null;
     try { res = await window.lift.pip.enter(); } catch {}
     if (!res || !res.active) { toast('Не удалось открыть маленькое окно'); return; }
@@ -2652,6 +2659,21 @@
     if (pipSupported()) {
       try { window.lift.pip.exit(); } catch {}
     }
+  }
+
+  /* F11 is captured in the main process, which leaves the compact mode itself;
+     the player only has to drop its compact chrome on the same news. */
+  if (pipSupported() && window.lift.pip.onChange) {
+    window.lift.pip.onChange((state) => {
+      if (!state || state.active || !pipMode) return;
+      pipMode = false;
+      pipTop = false;
+      updatePipUi();
+      if (!player.hidden) {
+        showUi();
+        showCursor();
+      }
+    });
   }
 
   function close() {

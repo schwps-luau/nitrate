@@ -1,0 +1,17 @@
+C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\jsonptr-3b78ec4a2b7fdf50.d: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\assign.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\delete.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\resolve.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\diagnostic.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\pointer.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\pointer\slice.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\token.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\index.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\component.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\../README.md
+
+C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\libjsonptr-3b78ec4a2b7fdf50.rmeta: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\assign.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\delete.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\resolve.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\diagnostic.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\pointer.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\pointer\slice.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\token.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\index.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\component.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\../README.md
+
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\lib.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\assign.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\delete.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\resolve.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\diagnostic.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\pointer.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\pointer\slice.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\token.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\index.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\component.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\jsonptr-0.8.2\src\../README.md:
+
+# env-dep:CARGO_PKG_VERSION=0.8.2

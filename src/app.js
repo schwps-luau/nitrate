@@ -4734,7 +4734,10 @@
 
   /* ------------------------------------------------------------------ boot */
 
-  window.addEventListener('beforeunload', () => {
+  /* The shell asks for this explicitly before it closes the window (Tauri has
+     no synchronous store write), so the last progress and watched marks are on
+     disk before the process goes away. */
+  function flushState() {
     try {
       if (window.LiftPlayer && window.LiftPlayer.flush) window.LiftPlayer.flush();
       flushOfficialProgress();
@@ -4743,8 +4746,10 @@
     } catch {
       /* closing anyway */
     }
-  });
+  }
+  window.__nitrateFlush = flushState;
 
+  window.addEventListener('beforeunload', flushState);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && window.LiftPlayer && window.LiftPlayer.flush) {
       window.LiftPlayer.flush();

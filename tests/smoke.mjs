@@ -839,6 +839,82 @@ await check('вход в компакт из развёрнутого окна �
   return `вход ${r.enterMs} мс: развёрнуто ${r.before.join('x')} → компакт ${r.small.join('x')} @ ${r.pos.join(',')} → обратно ${r.after.join('x')}`;
 });
 
+await check('полный экран и компакт выключают друг друга', async () => {
+  const setFull = async (on) => {
+    await ev(`window.lift.win.fullscreen(${on})`);
+    await sleep(1100);
+  };
+  const opened = JSON.parse(await ev(`(async () => {
+    await window.LiftPlayer.open({
+      id: 'pip-f11', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
+      playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
+        { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} }
+      ] }] },
+      season: 6, episode: 12, position: 0
+    }).catch(() => {});
+    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    await new Promise((res) => setTimeout(res, 400));
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 120));
+    }
+    await new Promise((res) => setTimeout(res, 500));
+    return JSON.stringify({
+      pipMode: document.body.classList.contains('pip-mode'),
+      active: (await window.lift.pip.state()).active,
+      size: [outerWidth, outerHeight]
+    });
+  })()`));
+  assert(opened.pipMode && opened.active && opened.size[0] < 1200, 'компакт не включился: ' + JSON.stringify(opened));
+
+  await setFull(true);
+  const fromF11 = JSON.parse(await ev(`(async () => JSON.stringify({
+    pipMode: document.body.classList.contains('pip-mode'),
+    active: (await window.lift.pip.state()).active,
+    size: [outerWidth, outerHeight]
+  }))()`));
+  assert(!fromF11.pipMode && !fromF11.active, 'F11 не выключил компакт: ' + JSON.stringify(fromF11));
+  assert(fromF11.size[0] >= 1400 && fromF11.size[1] >= 1000, 'F11 не развернул окно: ' + fromF11.size.join('x'));
+
+  /* The opposite direction: entering the compact window from fullscreen. */
+  const backToPip = JSON.parse(await ev(`(async () => {
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 120));
+    }
+    await new Promise((res) => setTimeout(res, 700));
+    return JSON.stringify({
+      pipMode: document.body.classList.contains('pip-mode'),
+      active: (await window.lift.pip.state()).active,
+      size: [outerWidth, outerHeight]
+    });
+  })()`));
+  assert(backToPip.pipMode && backToPip.active && backToPip.size[0] < 1200,
+    'компакт не выключил полный экран: ' + JSON.stringify(backToPip));
+
+  /* Leaving the compact that came from fullscreen brings the big screen back. */
+  const exited = JSON.parse(await ev(`(async () => {
+    document.getElementById('btn-pip').click();
+    for (let i = 0; i < 30 && document.body.classList.contains('pip-mode'); i++) {
+      await new Promise((res) => setTimeout(res, 120));
+    }
+    await new Promise((res) => setTimeout(res, 900));
+    return JSON.stringify({
+      active: (await window.lift.pip.state()).active,
+      size: [outerWidth, outerHeight]
+    });
+  })()`));
+  assert(!exited.active, 'компакт не выключился');
+  await setFull(false);
+  const home = JSON.parse(await ev(`(async () => {
+    window.LiftPlayer.close();
+    await new Promise((res) => setTimeout(res, 400));
+    return JSON.stringify({ pipMode: document.body.classList.contains('pip-mode'), size: [outerWidth, outerHeight] });
+  })()`));
+  assert(!home.pipMode && home.size[1] < 1000, 'окно не вернулось в оконный режим: ' + home.size.join('x'));
+  return `компакт ${opened.size.join('x')} → F11 ${fromF11.size.join('x')} → снова компакт ${backToPip.size.join('x')} → оконный ${home.size.join('x')}`;
+});
+
 
 await check('подборка «Шедевр» собирается из каталога', async () => {
   const r = await ev(`(async () => {

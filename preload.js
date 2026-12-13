@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('lift', {
   win: {
     minimize: () => ipcRenderer.send('window:control', 'minimize'),
     toggleMaximize: () => ipcRenderer.send('window:control', 'maximize'),
+    fullscreen: (on) => ipcRenderer.send('window:control', on ? 'fullscreen-on' : 'fullscreen-off'),
     close: () => ipcRenderer.send('window:control', 'close'),
     onState: (cb) => {
       const handler = (_event, state) => cb(state);
@@ -49,6 +50,11 @@ contextBridge.exposeInMainWorld('lift', {
     exit: () => ipcRenderer.invoke('pip:exit'),
     top: (on) => ipcRenderer.invoke('pip:top', !!on),
     opacity: (value) => ipcRenderer.invoke('pip:opacity', value),
-    state: () => ipcRenderer.invoke('pip:state')
+    state: () => ipcRenderer.invoke('pip:state'),
+    onChange: (cb) => {
+      const handler = (_event, state) => cb(state);
+      ipcRenderer.on('pip:changed', handler);
+      return () => ipcRenderer.removeListener('pip:changed', handler);
+    }
   }
 });

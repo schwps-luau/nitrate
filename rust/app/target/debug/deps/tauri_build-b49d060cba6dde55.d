@@ -1,0 +1,11 @@
+C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\tauri_build-b49d060cba6dde55.d: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\acl.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\manifest.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\mobile.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\windows-app-manifest.xml
+
+C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\libtauri_build-b49d060cba6dde55.rlib: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\acl.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\manifest.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\mobile.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\windows-app-manifest.xml
+
+C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\libtauri_build-b49d060cba6dde55.rmeta: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\acl.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\manifest.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\mobile.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\windows-app-manifest.xml
+
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\lib.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\acl.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\manifest.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\mobile.rs:
+C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tauri-build-2.8.1\src\windows-app-manifest.xml:

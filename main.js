@@ -401,6 +401,44 @@ function savePipPrefs() {
   }
 }
 
+/* Leaving the compact mode restores the parked rectangle. The fullscreen path
+   opts out of re-applying a saved fullscreen, because F11 is switching the
+   screen mode on right now and would otherwise undo its own keypress. */
+function leavePipMode(restoreFullscreen = true) {
+  if (!win || win.isDestroyed() || !pipState) return { active: false, alwaysOnTop: false };
+  const saved = pipState;
+  /* Freeze the size and position the user actually left the mode with. */
+  if (!pipApplying) {
+    const live = win.getBounds();
+    if (live.width >= 320 && live.height >= 180) pipRect = live;
+  }
+  pipState = null;
+  pipApplying = false;
+  savePipPrefs();
+  win.setOpacity(1);
+  if (saved.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
+  else win.setAlwaysOnTop(false);
+  win.setMinimumSize(1024, 640);
+  win.setBounds(saved.bounds);
+  if (restoreFullscreen && saved.fullscreen) win.setFullScreen(true);
+  else if (saved.maximized) win.maximize();
+  win.focus();
+  scheduleWindowStateSave();
+  return { active: false, alwaysOnTop: saved.alwaysOnTop };
+}
+
+/* Fullscreen and the compact window are alternatives. F11, the window controls
+   and the recognition of a saved fullscreen all go through here, so the mode
+   is always left before the screen mode changes. */
+function setWindowFullscreen(on) {
+  if (!win || win.isDestroyed()) return;
+  if (on && pipState) {
+    const result = leavePipMode(false);
+    win.webContents.send('pip:changed', result);
+  }
+  win.setFullScreen(!!on);
+}
+
 let windowStateTimer = null;
 
 function saveWindowState() {
@@ -498,7 +536,7 @@ function createWindow() {
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     if (input.key === 'F11') {
-      win.setFullScreen(!win.isFullScreen());
+      setWindowFullscreen(!win.isFullScreen());
       event.preventDefault();
     }
   });
@@ -779,27 +817,7 @@ app.whenReady().then(async () => {
     return { active: true, alwaysOnTop: pipTopPref, opacity: pipOpacityPref };
   });
 
-  ipcMain.handle('pip:exit', () => {
-    if (!win || win.isDestroyed() || !pipState) return { active: false, alwaysOnTop: false };
-    const saved = pipState;
-    /* Freeze the size and position the user actually left the mode with. */
-    if (!pipApplying) {
-      const live = win.getBounds();
-      if (live.width >= 320 && live.height >= 180) pipRect = live;
-    }
-    pipState = null;
-    savePipPrefs();
-    win.setOpacity(1);
-    if (saved.alwaysOnTop) win.setAlwaysOnTop(true, 'screen-saver');
-    else win.setAlwaysOnTop(false);
-    win.setMinimumSize(1024, 640);
-    win.setBounds(saved.bounds);
-    if (saved.fullscreen) win.setFullScreen(true);
-    else if (saved.maximized) win.maximize();
-    win.focus();
-    scheduleWindowStateSave();
-    return { active: false, alwaysOnTop: saved.alwaysOnTop };
-  });
+  ipcMain.handle('pip:exit', () => leavePipMode(true));
 
   ipcMain.handle('pip:top', (_event, value) => {
     if (!win || win.isDestroyed()) return false;
@@ -837,6 +855,8 @@ app.whenReady().then(async () => {
     else if (action === 'maximize') {
       if (target.isMaximized()) target.unmaximize();
       else target.maximize();
+    } else if (action === 'fullscreen-on' || action === 'fullscreen-off') {
+      if (target === win) setWindowFullscreen(action === 'fullscreen-on');
     } else if (action === 'close') target.close();
   });
 
