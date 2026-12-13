@@ -579,14 +579,27 @@ await check('вкладка «Актёры» берёт титры серии', 
     const rows = document.querySelectorAll('.panel-cast-item').length;
     const head = (document.querySelector('.panel-section-head') || {}).textContent || '';
     const firstRole = (document.querySelector('.panel-cast-role') || {}).textContent || '';
-    window.LiftPlayer.close();
-    await new Promise((r) => setTimeout(r, 150));
+    /* A lifted card must be a link: clicking the first catalogue-backed actor
+       opens the person page and closes the player. */
+    const clickable = document.querySelectorAll('.panel-cast-item[data-person]').length;
+    const first = document.querySelector('.panel-cast-item[data-person]');
+    const lifted = [...document.querySelectorAll('.panel-cast-item')]
+      .filter((el) => el.classList.contains('is-link')).length;
+    if (first) first.click();
+    await new Promise((r) => setTimeout(r, 700));
+    const afterClick = {
+      hash: decodeURIComponent(location.hash),
+      open: window.LiftPlayer.isOpen()
+    };
+    location.hash = '#/home';
+    await new Promise((r) => setTimeout(r, 200));
     return {
       error: null, tabs, total: items ? items.length : 0,
       vanPelt: vanPelt ? { name: vanPelt.name, role: vanPelt.role } : null,
       photos, grace6: grace6 ? grace6.role : null,
       s6total: s6 ? s6.length : 0,
-      rows, head, firstRole, closed: !window.LiftPlayer.isOpen()
+      rows, head, firstRole, clickable, lifted, afterClick,
+      closed: !window.LiftPlayer.isOpen()
     };
   })()`);
   assert(!r.error, r.error || '');
@@ -600,8 +613,12 @@ await check('вкладка «Актёры» берёт титры серии', 
   assert(r.photos / r.total >= 0.5, `с портретом ${r.photos} из ${r.total}`);
   assert(/В серии/.test(r.head), 'заголовок: ' + r.head);
   assert(r.rows > 0 && /Patrick Jane/.test(r.firstRole), 'первая роль: ' + r.firstRole);
+  assert(r.clickable > 0 && r.clickable === r.lifted,
+    `кликабельных ${r.clickable}, с подъёмом ${r.lifted}`);
+  assert(/^#\/person\/\d+/.test(r.afterClick.hash), 'карточка не открыла актёра: ' + r.afterClick.hash);
+  assert(!r.afterClick.open, 'плеер остался поверх страницы актёра');
   assert(r.closed, 'плеер не закрылся');
-  return `${r.total} актёров, ${r.photos} с портретом, S6E12 — «${r.grace6}»`;
+  return `${r.total} актёров, ${r.photos} с портретом, ${r.clickable} кликабельных → ${r.afterClick.hash}`;
 });
 
 await check('просмотр сразу отмечает серию, ползунка прозрачности нет', async () => {

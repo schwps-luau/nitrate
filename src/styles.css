@@ -1799,9 +1799,14 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
   contain-intrinsic-size: auto 206px;
   transition: transform .16s var(--ease), border-color .16s var(--ease), box-shadow .16s var(--ease);
 }
-.panel-cast-item:hover {
+.panel-cast-item.is-link { cursor: pointer; }
+.panel-cast-item.is-link:hover {
   transform: translateY(-2px);
   border-color: var(--line-2);
+}
+.panel-cast-item.is-link:focus-visible {
+  outline: 2px solid rgba(238, 240, 245, .5);
+  outline-offset: 2px;
 }
 .panel-cast-photo {
   position: relative;
@@ -1826,7 +1831,7 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
   border-radius: 0;
   transition: transform .4s var(--ease);
 }
-.panel-cast-item:hover .panel-cast-photo img { transform: scale(1.05); }
+.panel-cast-item.is-link:hover .panel-cast-photo img { transform: scale(1.05); }
 .panel-cast-initials {
   font-size: 24px;
   font-weight: 600;

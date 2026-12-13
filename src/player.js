@@ -2120,7 +2120,12 @@
       const alias = isEpisode && a.alias ? ' <em class="panel-cast-alias">' + esc(a.alias) + '</em>' : '';
       const eps = isEpisode ? 0 : (Number(a.episode_count) || 0);
       const photo = isEpisode ? (a.photo || '') : (a.avatar_url || a.photo_url || '');
-      return '<div class="panel-cast-item"' + (isEpisode && a.key ? ' data-cast-key="' + esc(a.key) + '"' : '') + '>' +
+      /* A clickable card means a real person page exists; without a catalogue
+         id the card must not pretend to be a link. */
+      const personId = a.id ? String(a.id) : '';
+      return '<div class="panel-cast-item' + (personId ? ' is-link' : '') + '"' +
+        (isEpisode && a.key ? ' data-cast-key="' + esc(a.key) + '"' : '') +
+        (personId ? ' data-person="' + esc(personId) + '" role="button" tabindex="0"' : '') + '>' +
         '<span class="panel-cast-photo">' +
           '<span class="panel-cast-initials" aria-hidden="true">' + esc(initials(name)) + '</span>' +
           (photo ? '<img src="' + esc(photo) + '" alt="" loading="lazy" decoding="async" draggable="false">' : '') +
@@ -2176,6 +2181,23 @@
        underneath, so removing the failed image reveals them. */
     panelBody.querySelectorAll('.panel-cast-photo img').forEach((img) => {
       img.addEventListener('error', () => img.remove(), { once: true });
+    });
+
+    /* The card lifts on hover, so it must also act: opening the actor page is
+       the only honest destination. Cards without a catalogue id never lift. */
+    panelBody.querySelectorAll('[data-person]').forEach((card) => {
+      const openPerson = () => {
+        const id = card.getAttribute('data-person');
+        if (!id) return;
+        close();
+        location.hash = '#/person/' + encodeURIComponent(id);
+      };
+      card.addEventListener('click', openPerson);
+      card.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        openPerson();
+      });
     });
   }
 

@@ -2828,6 +2828,9 @@
         : '';
       items.push({
         key: credit.imdb || (normName(en) + '|' + normName(role)),
+        /* The catalogue id lets the player open the actor page; guests who are
+           only in IMDb credits keep no id and stay unclickable cards. */
+        id: hit && hit.id ? hit.id : null,
         name,
         role,
         alias: '',
