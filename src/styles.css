@@ -1802,7 +1802,6 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
 .panel-cast-item:hover {
   transform: translateY(-2px);
   border-color: var(--line-2);
-  box-shadow: 0 10px 22px rgba(0, 0, 0, .38);
 }
 .panel-cast-photo {
   position: relative;
@@ -1816,15 +1815,6 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
   background:
     radial-gradient(120% 85% at 50% 0%, rgba(255, 255, 255, .08), transparent 72%),
     linear-gradient(180deg, var(--surface-2), #131519);
-}
-/* The photo fades into the caption instead of ending on a hard line. */
-.panel-cast-photo::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 34%;
-  background: linear-gradient(180deg, transparent, rgba(9, 10, 13, .55));
-  pointer-events: none;
 }
 .panel-cast-photo img {
   position: absolute;

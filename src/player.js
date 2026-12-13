@@ -2705,7 +2705,6 @@
     closePanel();
     updatePipUi();
     showUi();
-    toast('Поверх всех окон · тяните за края');
   }
 
   async function exitPip() {
