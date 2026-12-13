@@ -38,6 +38,9 @@ let pipRect = null;
 let pipTopPref = true;
 let pipOpacityPref = 1;
 let pipApplying = false;
+/* True while the current fullscreen session was started by leaving the compact
+   mode, so that leaving fullscreen can hand the compact player back. */
+let fullscreenFromPip = false;
 
 /* ------------------------------------------------------------------ state */
 
@@ -427,6 +430,84 @@ function leavePipMode(restoreFullscreen = true) {
   return { active: false, alwaysOnTop: saved.alwaysOnTop };
 }
 
+/* Entering the compact mode. One window and one <video>, so there is no second
+   stream to buffer, no drift and no extra network; the normal rectangle is
+   parked while the compact mode is active. */
+function enterPipMode(payload) {
+  if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false, opacity: 1 };
+  if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop(), opacity: pipOpacityPref };
+  fullscreenFromPip = false;
+  const prefs = readPipPrefs();
+  pipTopPref = prefs.alwaysOnTop;
+  pipOpacityPref = prefs.opacity;
+  const normal = win.getNormalBounds();
+  const wasMaximized = win.isMaximized();
+  const wasFullscreen = win.isFullScreen();
+  pipState = {
+    bounds: normal,
+    maximized: wasMaximized,
+    fullscreen: wasFullscreen,
+    alwaysOnTop: win.isAlwaysOnTop()
+  };
+  clearTimeout(windowStateTimer);
+  const width = Math.max(320, Math.round(Number(payload && payload.width) || 480));
+  const height = Math.max(180, Math.round(Number(payload && payload.height) || 300));
+  const area = screen.getDisplayMatching(normal).workArea;
+  let remembered = fitPipRect(pipRect) || fitPipRect(prefs.rect);
+  /* A saved rectangle as big as the normal window is a leftover from the
+     unmaximize race, not a compact size: ignore it instead of reopening the
+     player at full size. */
+  if (remembered && remembered.width >= normal.width && remembered.height >= normal.height) {
+    remembered = null;
+  }
+  const base = remembered || { width, height };
+  const rect = Number.isFinite(base.x)
+    ? base
+    : {
+        x: Math.round(area.x + area.width - base.width - 24),
+        y: Math.round(area.y + area.height - base.height - 24),
+        width: base.width,
+        height: base.height
+      };
+  pipApplying = true;
+  if (wasFullscreen) win.setFullScreen(false);
+  if (wasMaximized) win.unmaximize();
+  win.setMinimumSize(320, 180);
+  if (pipTopPref) win.setAlwaysOnTop(true, 'screen-saver');
+  else win.setAlwaysOnTop(false);
+  win.setOpacity(pipOpacityPref);
+  win.setBounds(rect);
+  pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  savePipPrefs();
+  win.show();
+  win.focus();
+
+  /* Windows restores a maximized/fullscreen window asynchronously and that
+     restore re-applies the old rectangle. The IPC reply is sent right away so
+     the button and the layout flip instantly; the rectangle is re-asserted
+     until the restore has landed instead of waiting for it up front. */
+  let tries = 0;
+  const settle = () => {
+    if (!win || win.isDestroyed() || !pipState) return;
+    const b = win.getBounds();
+    const matches = Math.abs(b.width - rect.width) <= 2 && Math.abs(b.height - rect.height) <= 2 &&
+      Math.abs(b.x - rect.x) <= 2 && Math.abs(b.y - rect.y) <= 2;
+    if (!matches && tries < 8) {
+      tries += 1;
+      win.setBounds(rect);
+      setTimeout(settle, 80);
+      return;
+    }
+    pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    pipApplying = false;
+  };
+  settle();
+  if (wasMaximized) win.once('unmaximize', () => { tries = 0; settle(); });
+  if (wasFullscreen) win.once('leave-full-screen', () => { tries = 0; settle(); });
+
+  return { active: true, alwaysOnTop: pipTopPref, opacity: pipOpacityPref };
+}
+
 /* Fullscreen and the compact window are alternatives. F11, the window controls
    and the recognition of a saved fullscreen all go through here, so the mode
    is always left before the screen mode changes. */
@@ -435,8 +516,23 @@ function setWindowFullscreen(on) {
   if (on && pipState) {
     const result = leavePipMode(false);
     win.webContents.send('pip:changed', result);
+    /* The compact mode was traded for fullscreen: leaving fullscreen again
+       brings the compact player back instead of dumping the user into the
+       desktop-sized window. */
+    fullscreenFromPip = true;
   }
   win.setFullScreen(!!on);
+}
+
+function restorePipAfterFullscreen() {
+  if (!fullscreenFromPip) return;
+  fullscreenFromPip = false;
+  if (!win || win.isDestroyed() || pipState) return;
+  const result = enterPipMode();
+  /* The user is leaving fullscreen right now, so the parked fullscreen must not
+     be restored the next time the compact mode closes. */
+  if (pipState) pipState.fullscreen = false;
+  if (result.active) win.webContents.send('pip:changed', result);
 }
 
 let windowStateTimer = null;
@@ -526,6 +622,9 @@ function createWindow() {
   win.on('unmaximize', scheduleWindowStateSave);
   win.on('enter-full-screen', scheduleWindowStateSave);
   win.on('leave-full-screen', scheduleWindowStateSave);
+  /* Leaving fullscreen hands the compact player back when it was the mode the
+     fullscreen session came from. */
+  win.on('leave-full-screen', restorePipAfterFullscreen);
   win.on('close', saveWindowState);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -740,82 +839,7 @@ app.whenReady().then(async () => {
     electron: process.versions.electron
   }));
 
-  /* Compact always-on-top player. One window and one <video>, so there is no
-     second stream to buffer, no drift and no extra network. The normal
-     rectangle is parked while the compact mode is active. */
-  ipcMain.handle('pip:enter', (_event, payload) => {
-    if (!win || win.isDestroyed()) return { active: false, alwaysOnTop: false, opacity: 1 };
-    if (pipState) return { active: true, alwaysOnTop: win.isAlwaysOnTop(), opacity: pipOpacityPref };
-    const prefs = readPipPrefs();
-    pipTopPref = prefs.alwaysOnTop;
-    pipOpacityPref = prefs.opacity;
-    const normal = win.getNormalBounds();
-    const wasMaximized = win.isMaximized();
-    const wasFullscreen = win.isFullScreen();
-    pipState = {
-      bounds: normal,
-      maximized: wasMaximized,
-      fullscreen: wasFullscreen,
-      alwaysOnTop: win.isAlwaysOnTop()
-    };
-    clearTimeout(windowStateTimer);
-    const width = Math.max(320, Math.round(Number(payload && payload.width) || 480));
-    const height = Math.max(180, Math.round(Number(payload && payload.height) || 300));
-    const area = screen.getDisplayMatching(normal).workArea;
-    let remembered = fitPipRect(pipRect) || fitPipRect(prefs.rect);
-    /* A saved rectangle as big as the normal window is a leftover from the
-       unmaximize race, not a compact size: ignore it instead of reopening the
-       player at full size. */
-    if (remembered && remembered.width >= normal.width && remembered.height >= normal.height) {
-      remembered = null;
-    }
-    const base = remembered || { width, height };
-    const rect = Number.isFinite(base.x)
-      ? base
-      : {
-          x: Math.round(area.x + area.width - base.width - 24),
-          y: Math.round(area.y + area.height - base.height - 24),
-          width: base.width,
-          height: base.height
-        };
-    pipApplying = true;
-    if (wasFullscreen) win.setFullScreen(false);
-    if (wasMaximized) win.unmaximize();
-    win.setMinimumSize(320, 180);
-    if (pipTopPref) win.setAlwaysOnTop(true, 'screen-saver');
-    else win.setAlwaysOnTop(false);
-    win.setOpacity(pipOpacityPref);
-    win.setBounds(rect);
-    pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    savePipPrefs();
-    win.show();
-    win.focus();
-
-    /* Windows restores a maximized/fullscreen window asynchronously and that
-       restore re-applies the old rectangle. The IPC reply is sent right away so
-       the button and the layout flip instantly; the rectangle is re-asserted
-       until the restore has landed instead of waiting for it up front. */
-    let tries = 0;
-    const settle = () => {
-      if (!win || win.isDestroyed() || !pipState) return;
-      const b = win.getBounds();
-      const matches = Math.abs(b.width - rect.width) <= 2 && Math.abs(b.height - rect.height) <= 2 &&
-        Math.abs(b.x - rect.x) <= 2 && Math.abs(b.y - rect.y) <= 2;
-      if (!matches && tries < 8) {
-        tries += 1;
-        win.setBounds(rect);
-        setTimeout(settle, 80);
-        return;
-      }
-      pipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-      pipApplying = false;
-    };
-    settle();
-    if (wasMaximized) win.once('unmaximize', () => { tries = 0; settle(); });
-    if (wasFullscreen) win.once('leave-full-screen', () => { tries = 0; settle(); });
-
-    return { active: true, alwaysOnTop: pipTopPref, opacity: pipOpacityPref };
-  });
+  ipcMain.handle('pip:enter', (_event, payload) => enterPipMode(payload));
 
   ipcMain.handle('pip:exit', () => leavePipMode(true));
 

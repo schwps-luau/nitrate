@@ -27,6 +27,8 @@
     subtitleWidth: 76,
     subtitleDelay: 0,
     videoFit: 'contain',
+    videoScaleX: 100,
+    videoScaleY: 100,
     theme: 'graphite',
     bgEffect: 'none',
     bgIntensity: 45,

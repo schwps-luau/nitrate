@@ -669,6 +669,61 @@ await check('просмотр сразу отмечает серию, ползу
 });
 
 
+await check('масштаб по осям, скорость в «×», автосерия в «Серии»', async () => {
+  const r = JSON.parse(await ev(`(async () => {
+    await window.LiftPlayer.open({
+      id: 'scale-panel', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
+      playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
+        { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} },
+        { episode: 13, episode_label: '13', title: 'Black Helicopters', duration: 2400, streams: {} }
+      ] }] },
+      season: 6, episode: 12, position: 0
+    }).catch(() => {});
+    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    await new Promise((res) => setTimeout(res, 350));
+    document.getElementById('btn-settings').click();
+    await new Promise((res) => setTimeout(res, 300));
+
+    const body = document.querySelector('.panel-body');
+    const chips = [...body.querySelectorAll('[data-fit]')].map((b) => b.textContent);
+    const scaleSection = [...body.querySelectorAll('.panel-section')]
+      .find((s) => /Масштаб/.test(s.textContent));
+    const scaleHead = scaleSection ? scaleSection.querySelector('.panel-section-head') : null;
+    const scaleX = body.querySelector('#scale-x');
+    const scaleY = body.querySelector('#scale-y');
+    const speedVal = (body.querySelector('#speed-val') || {}).textContent || '';
+    const marks = [...body.querySelectorAll('.speed-marks span')].map((s) => s.textContent);
+    const autoInVideo = !!body.querySelector('[data-autonext]');
+
+    if (scaleX) { scaleX.value = '150'; scaleX.dispatchEvent(new Event('input')); }
+    if (scaleY) { scaleY.value = '80'; scaleY.dispatchEvent(new Event('input')); }
+    const transform = document.getElementById('video').style.transform;
+
+    document.querySelector('.panel-tab[data-tab="episodes"]').click();
+    await new Promise((res) => setTimeout(res, 250));
+    const autoInEpisodes = !!document.querySelector('.panel-body [data-autonext]');
+
+    window.LiftPlayer.close();
+    await new Promise((res) => setTimeout(res, 250));
+    return JSON.stringify({
+      chips, hasEm: !!(scaleHead && scaleHead.querySelector('em')),
+      hasScaleX: !!scaleX, hasScaleY: !!scaleY, transform,
+      speedVal, marks, autoInVideo, autoInEpisodes
+    });
+  })()`));
+  assert(r.hasScaleX && r.hasScaleY, 'ползунков масштаба по осям нет');
+  assert(r.chips.join(' / ') === 'По размеру / Убрать полосы / Растянуть',
+    'названия масштаба: ' + r.chips.join(' / '));
+  assert(!r.hasEm, 'техническая подпись (contain/fill) осталась у масштаба');
+  assert(/scale\(1\.5, 0\.8\)/.test(r.transform), 'ползунки не растянули видео: ' + r.transform);
+  assert(/×$/.test(r.speedVal), 'скорость не в «×»: ' + r.speedVal);
+  assert(r.marks.join(' ') === '0,25× 1× 3×', 'подписи скорости: ' + r.marks.join(' '));
+  assert(!r.autoInVideo, '«Следующая серия» осталась во вкладке «Видео»');
+  assert(r.autoInEpisodes, '«Следующая серия» не переехала во вкладку «Серии»');
+  return `чипы ${r.chips.join('/')}, скорость ${r.speedVal}, видео ${r.transform}`;
+});
+
+
 await check('цвет субтитров применяется к living-стилю', async () => {
   const r = await ev(`(async () => {
     const s = window.LiftStore.settings();
@@ -882,7 +937,18 @@ await check('полный экран и компакт выключают дру
   assert(!fromF11.pipMode && !fromF11.active, 'F11 не выключил компакт: ' + JSON.stringify(fromF11));
   assert(fromF11.size[0] >= 1400 && fromF11.size[1] >= 1000, 'F11 не развернул окно: ' + fromF11.size.join('x'));
 
+  /* Second F11 leaves fullscreen and must hand the compact player back. */
+  await setFull(false);
+  const backRound = JSON.parse(await ev(`(async () => JSON.stringify({
+    pipMode: document.body.classList.contains('pip-mode'),
+    active: (await window.lift.pip.state()).active,
+    size: [outerWidth, outerHeight]
+  }))()`));
+  assert(backRound.pipMode && backRound.active, 'F11 не вернул компакт: ' + JSON.stringify(backRound));
+  assert(backRound.size[0] < 1200, 'компакт вернулся размером с окно: ' + backRound.size.join('x'));
+
   /* The opposite direction: entering the compact window from fullscreen. */
+  await setFull(true);
   const backToPip = JSON.parse(await ev(`(async () => {
     document.getElementById('btn-pip').click();
     for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
@@ -918,7 +984,7 @@ await check('полный экран и компакт выключают дру
     return JSON.stringify({ pipMode: document.body.classList.contains('pip-mode'), size: [outerWidth, outerHeight] });
   })()`));
   assert(!home.pipMode && home.size[1] < 1000, 'окно не вернулось в оконный режим: ' + home.size.join('x'));
-  return `компакт ${opened.size.join('x')} → F11 ${fromF11.size.join('x')} → снова компакт ${backToPip.size.join('x')} → оконный ${home.size.join('x')}`;
+  return `компакт ${opened.size.join('x')} → F11 ${fromF11.size.join('x')} → второй F11 ${backRound.size.join('x')} → из полного ${backToPip.size.join('x')} → оконный ${home.size.join('x')}`;
 });
 
 

@@ -873,6 +873,7 @@
   let eqSaveTimer = null;
   let subSaveTimer = null;
   let speedSaveTimer = null;
+  let scaleSaveTimer = null;
 
   /* Subtitle styling. The native cue renderer ignores almost everything, so the
      cues are read from a hidden track and painted into .subs-box ourselves. */
@@ -1003,9 +1004,22 @@
     }, 220);
   }
 
+  /* The picture can be stretched on each axis on its own, on top of the fit
+     mode: 100 % is the untouched frame, 50–200 % covers zoom and squeeze. */
+  const SCALE_MIN = 50;
+  const SCALE_MAX = 200;
+  function clampScale(value) {
+    const n = Number(value);
+    if (!isFinite(n) || n <= 0) return 100;
+    return Math.max(SCALE_MIN, Math.min(SCALE_MAX, Math.round(n)));
+  }
+
   function applyVideoFit() {
     const fit = String(settings.videoFit || 'contain');
     video.style.objectFit = fit === 'cover' ? 'cover' : fit === 'fill' ? 'fill' : 'contain';
+    const sx = clampScale(settings.videoScaleX) / 100;
+    const sy = clampScale(settings.videoScaleY) / 100;
+    video.style.transform = sx === 1 && sy === 1 ? '' : 'scale(' + sx + ', ' + sy + ')';
   }
 
   /* The player menu and its buttons share one alpha so the live backdrop stays
@@ -1487,7 +1501,9 @@
   };
   const fmtSpeed = (v) => {
     const speed = Math.max(SPEED_MIN, Math.min(SPEED_MAX, Number(v) || 1));
-    return Math.round(speed * 100) + '%';
+    /* Multiplier readout: 1×, 1,25×, 0,5× — no percent, no trailing zeros. */
+    const text = String(Math.round(speed * 100) / 100).replace(/\.?0+$/, '');
+    return text.replace('.', ',') + '×';
   };
   const normalizeSpeed = (v) => {
     const n = Number(v);
@@ -1569,14 +1585,15 @@
 
     const fit = String(settings.videoFit || 'contain');
     const FIT_MODES = [
-      ['contain', 'По размеру', 'contain'],
-      ['cover', 'Заполнить', 'убрать полосы'],
-      ['fill', 'Растянуть', 'fill']
+      ['contain', 'По размеру'],
+      ['cover', 'Убрать полосы'],
+      ['fill', 'Растянуть']
     ];
     const fitChips = FIT_MODES.map(([id, label]) =>
       '<button class="chip' + (fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
     ).join('');
-    const fitLabel = (FIT_MODES.find(([id]) => id === fit) || FIT_MODES[0])[2];
+    const scaleX = clampScale(settings.videoScaleX);
+    const scaleY = clampScale(settings.videoScaleY);
 
     const presetChips = COLOR_PRESETS.map(([id, label]) =>
       '<button class="chip' + (cg.preset === id ? ' active' : '') + '" data-color="' + id + '">' + label + '</button>'
@@ -1601,24 +1618,28 @@
         '<div class="panel-slider speed-slider">' +
           '<input id="speed-range" type="range" min="0" max="100" step="1" value="' + speedToPct(speed) + '" aria-label="Скорость воспроизведения" />' +
           '<div class="speed-marks">' +
-            '<span style="left:0%">25%</span><span style="left:50%">100%</span><span style="left:100%">300%</span>' +
+            '<span style="left:0%">0,25×</span><span style="left:50%">1×</span><span style="left:100%">3×</span>' +
           '</div>' +
         '</div>' +
       '</div>' +
       '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Масштаб</span><em>' + fitLabel + '</em></div>' +
+        '<div class="panel-section-head"><span>Масштаб</span></div>' +
         '<div class="chips">' + fitChips + '</div>' +
+        '<div class="panel-slider">' +
+          '<label for="scale-x">Ширина</label>' +
+          '<output id="scale-x-val">' + scaleX + '%</output>' +
+          '<input id="scale-x" type="range" min="' + SCALE_MIN + '" max="' + SCALE_MAX + '" step="1" value="' + scaleX + '" aria-label="Масштаб по ширине" />' +
+        '</div>' +
+        '<div class="panel-slider">' +
+          '<label for="scale-y">Высота</label>' +
+          '<output id="scale-y-val">' + scaleY + '%</output>' +
+          '<input id="scale-y" type="range" min="' + SCALE_MIN + '" max="' + SCALE_MAX + '" step="1" value="' + scaleY + '" aria-label="Масштаб по высоте" />' +
+        '</div>' +
       '</div>' +
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Цветокоррекция</span><button class="panel-link" data-color-reset>Сбросить</button></div>' +
         '<div class="chips">' + presetChips + '</div>' +
         sliders +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<button class="panel-toggle" data-autonext>' +
-          '<span>Следующая серия автоматически</span>' +
-          '<span class="switch' + (settings.autoNext !== false ? ' on' : '') + '"></span>' +
-        '</button>' +
       '</div>';
 
     panelBody.querySelectorAll('[data-q]').forEach((btn) => {
@@ -1665,6 +1686,23 @@
       };
     });
 
+    ['x', 'y'].forEach((axis) => {
+      const range = panelBody.querySelector('#scale-' + axis);
+      const out = panelBody.querySelector('#scale-' + axis + '-val');
+      if (!range) return;
+      const key = axis === 'x' ? 'videoScaleX' : 'videoScaleY';
+      range.oninput = () => {
+        const value = clampScale(range.value);
+        settings[key] = value;
+        if (out) out.textContent = value + '%';
+        applyVideoFit();
+        clearTimeout(scaleSaveTimer);
+        scaleSaveTimer = setTimeout(() => {
+          if (window.LiftStore) window.LiftStore.patchSettings({ [key]: value });
+        }, 180);
+      };
+    });
+
     panelBody.querySelectorAll('[data-color]').forEach((btn) => {
       btn.onclick = () => {
         const preset = COLOR_PRESETS.find((p) => p[0] === btn.dataset.color);
@@ -1700,14 +1738,6 @@
         persistColorSoon(next);
       };
     });
-
-    const autoNext = panelBody.querySelector('[data-autonext]');
-    if (autoNext) autoNext.onclick = () => {
-      const next = settings.autoNext === false;
-      settings.autoNext = next;
-      if (window.LiftStore) window.LiftStore.patchSettings({ autoNext: next });
-      renderPanel();
-    };
   }
 
   function renderAudioTab() {
@@ -2117,6 +2147,12 @@
       '<div class="panel-section">' +
         '<div class="panel-section-head"><span>Серии</span><em>' + list.length + '</em></div>' +
         '<div class="panel-list">' + rows + '</div>' +
+      '</div>' +
+      '<div class="panel-section">' +
+        '<button class="panel-toggle" data-autonext>' +
+          '<span>Следующая серия автоматически</span>' +
+          '<span class="switch' + (settings.autoNext !== false ? ' on' : '') + '"></span>' +
+        '</button>' +
       '</div>';
 
     panelBody.querySelectorAll('[data-season]').forEach((btn) => {
@@ -2148,6 +2184,14 @@
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); mark.click(); }
       };
     });
+
+    const autoNext = panelBody.querySelector('[data-autonext]');
+    if (autoNext) autoNext.onclick = () => {
+      const next = settings.autoNext === false;
+      settings.autoNext = next;
+      if (window.LiftStore) window.LiftStore.patchSettings({ autoNext: next });
+      autoNext.querySelector('.switch').classList.toggle('on', next);
+    };
 
     const activeEl = panelBody.querySelector('.panel-row.active');
     if (activeEl) activeEl.scrollIntoView({ block: 'center' });
@@ -2611,11 +2655,20 @@
     }
   }
 
-  /* F11 is captured in the main process, which leaves the compact mode itself;
-     the player only has to drop its compact chrome on the same news. */
+  /* Main owns the compact window: it is the one that leaves the mode when F11
+     goes fullscreen and brings it back on the second F11, so the player only
+     mirrors the state it is told about. */
   if (pipSupported() && window.lift.pip.onChange) {
     window.lift.pip.onChange((state) => {
-      if (!state || state.active || !pipMode) return;
+      if (!state) return;
+      if (state.active) {
+        pipMode = true;
+        pipTop = !!state.alwaysOnTop;
+        updateOpacityUi(state.opacity);
+        updatePipUi();
+        return;
+      }
+      if (!pipMode) return;
       pipMode = false;
       pipTop = false;
       updatePipUi();
