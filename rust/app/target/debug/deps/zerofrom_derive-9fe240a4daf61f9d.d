@@ -1,6 +1,0 @@
-C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\zerofrom_derive-9fe240a4daf61f9d.d: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\zerofrom-derive-0.1.8\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\zerofrom-derive-0.1.8\src\visitor.rs
-
-C:\Users\user\Documents\OpenCode\LiftDesktop\rust\app\target\debug\deps\zerofrom_derive-9fe240a4daf61f9d.dll: C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\zerofrom-derive-0.1.8\src\lib.rs C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\zerofrom-derive-0.1.8\src\visitor.rs
-
-C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\zerofrom-derive-0.1.8\src\lib.rs:
-C:\Users\user\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\zerofrom-derive-0.1.8\src\visitor.rs:
