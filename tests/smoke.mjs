@@ -5,6 +5,7 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,16 +15,36 @@ const PORT = Number(process.env.CDP_PORT || 9445);
 const ENDPOINT = `http://127.0.0.1:${PORT}/json`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* The checks read the settings page, the episode marks and the account chip,
+   so the result must not depend on who is signed in on this machine or which
+   episodes are already watched. A throwaway profile gives every run the same
+   starting point; pass NITRATE_USER_DATA to inspect a real profile instead. */
+const OWN_PROFILE = !process.env.NITRATE_USER_DATA;
+const PROFILE = process.env.NITRATE_USER_DATA
+  || fs.mkdtempSync(path.join(os.tmpdir(), 'nitrate-smoke-'));
+process.env.NITRATE_USER_DATA = PROFILE;
+
 if (!fs.existsSync(EXE)) {
   console.error(`Сборка не найдена: ${EXE}\nСначала выполните npm run dist`);
   process.exit(2);
 }
 
-const child = spawn(EXE, [`--remote-debugging-port=${PORT}`], { stdio: 'ignore' });
+const child = spawn(EXE, [`--remote-debugging-port=${PORT}`], {
+  stdio: 'ignore',
+  env: { ...process.env, NITRATE_USER_DATA: PROFILE },
+});
 let ws;
-const cleanup = () => {
+const cleanup = async () => {
   try { ws && ws.close(); } catch {}
   try { child.kill(); } catch {}
+  if (OWN_PROFILE) {
+    await new Promise((res) => {
+      if (child.exitCode !== null) return res();
+      const timer = setTimeout(res, 3000);
+      child.once('exit', () => { clearTimeout(timer); res(); });
+    });
+    try { fs.rmSync(PROFILE, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
 };
 
 async function waitForCdp() {
@@ -82,6 +103,7 @@ const check = async (name, fn) => {
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 
 console.log(`Nitrate smoke: ${EXE}`);
+console.log(`Профиль: ${PROFILE}${OWN_PROFILE ? ' (временный, очищается)' : ''}`);
 
 // The renderer boots asynchronously — wait until the store is exposed.
 let original = null;
@@ -90,7 +112,7 @@ for (let i = 0; i < 80; i++) {
 }
 if (!original) {
   console.error('Приложение не инициализировалось за 20 с');
-  cleanup();
+  await cleanup();
   process.exit(2);
 }
 
@@ -168,7 +190,10 @@ await check('все эффекты рисуются в контрастной т
     if (r.mode === 'none') assert(!r.on, 'эффект не выключился');
     else {
       assert(r.on, `${r.mode}: канва не активна`);
-      assert(r.painted > 1000, `${r.mode}: почти нет нарисованных пикселей (${r.painted})`);
+      /* Stars are sparse points, not a filled field: at 1440×900 their 144
+         sparks cover ~800 px, so the dense-effect floor would never hold. */
+      const floor = r.mode === 'stars' ? 250 : 1000;
+      assert(r.painted > floor, `${r.mode}: почти нет нарисованных пикселей (${r.painted})`);
     }
   }
   return rows.map((r) => `${r.mode}=${r.painted}`).join(' ');
@@ -308,11 +333,15 @@ await check('эффект не отстаёт при прокрутке', async 
     await new Promise(r => setTimeout(r, 500));
     const view = document.getElementById('view');
     const bg = document.getElementById('bgfx');
+    /* Keep the card clear of the top bar and the bottom edge, but scale the
+       margin with the window: a saved 1024×640 window cannot fit a 365 px card
+       between fixed 140 px insets even though the card is fully visible. */
+    const pad = Math.max(60, Math.min(140, Math.round(innerHeight * 0.12)));
     const sample = () => {
       const card = [...document.querySelectorAll('.setting-card')].find((c) => {
         const cv = c.querySelector('.fx-surface');
         const b = c.getBoundingClientRect();
-        return cv && cv.width && b.top > 140 && b.bottom < window.innerHeight - 140;
+        return cv && cv.width && b.top > pad && b.bottom < innerHeight - pad;
       });
       if (!card) return { error: 'нет видимой карточки', scroll: Math.round(view.scrollTop) };
       const cv = card.querySelector('.fx-surface');
@@ -631,8 +660,11 @@ await check('просмотр сразу отмечает серию, ползу
     }
     const cards = [...document.querySelectorAll('#ep-grid .ep[data-episode]')];
     if (!cards.length) return { error: 'нет карточек серий' };
-    const card = cards.find((el) => !el.classList.contains('watched'));
-    if (!card) return { error: 'все серии уже отмечены' };
+    /* A card with no manual mark: an explicit “not watched” flag overrides the
+       position heuristic, so it could never turn watched from progress alone. */
+    const card = cards.find((el) => !el.classList.contains('watched') &&
+      window.NitrateStore.watchedFlag('454', el.dataset.season, el.dataset.episode) === null);
+    if (!card) return { error: 'нет серии без ручной отметки' };
     const season = Number(card.dataset.season);
     const episode = Number(card.dataset.episode);
     const key = '454:' + season + ':' + episode;
@@ -1200,7 +1232,7 @@ await check('нет ошибок в консоли', async () => {
 
 // Restore whatever the user had selected before the test.
 await ev(`window.NitrateStore.patchSettings(${JSON.stringify(JSON.parse(original))})`);
-cleanup();
+await cleanup();
 
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\nИтого: ${results.length - failed}/${results.length} проверок пройдено`);
