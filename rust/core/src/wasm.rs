@@ -88,8 +88,13 @@ fn now_arg(payload: &Value) -> u64 {
     payload.get("nowMs").and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// Season/episode numbers arrive as `"5"`/`"1"` strings from the playlist and
+/// as numbers from saved progress; both name the same row. Bare `as_i64`
+/// silently turned `"1"` into «no episode» → key `id:5:0`, so watched marks
+/// and progress were written and read under different keys and looked lost.
 fn int_arg(payload: &Value, key: &str) -> Option<i64> {
-    payload.get(key).and_then(Value::as_i64)
+    let number = opt_num(payload, key)?;
+    Some(number as i64)
 }
 
 fn text_arg(payload: &Value, key: &str) -> String {
@@ -105,7 +110,16 @@ fn num_arg(payload: &Value, key: &str) -> f64 {
 }
 
 fn opt_num(payload: &Value, key: &str) -> Option<f64> {
-    payload.get(key).and_then(Value::as_f64)
+    let value = payload.get(key)?;
+    if value.is_null() {
+        return None;
+    }
+    let number = crate::js_number(value);
+    if number.is_nan() {
+        None
+    } else {
+        Some(number)
+    }
 }
 
 fn text_list(value: Option<&Value>) -> Vec<String> {
@@ -581,6 +595,19 @@ mod tests {
             json!({ "state": state, "id": 7, "season": 1, "episode": 2, "watched": true }),
         );
         assert_eq!(answer["data"]["watched"]["7:1:2"], json!(1));
+
+        /* The playlist sends `"episode": "2"`; the key must still be the
+           numeric one the renderer reads back, otherwise the mark is lost. */
+        let answer = call(
+            "set_episode_watched",
+            json!({ "state": { "progress": {}, "watched": {} }, "id": "7", "season": "1", "episode": "2", "watched": true }),
+        );
+        assert_eq!(answer["data"]["watched"]["7:1:2"], json!(1));
+        assert!(answer["data"]["watched"].get("7:1:0").is_none());
+        assert_eq!(
+            call("progress_key", json!({ "id": "7", "season": "1", "episode": "2" }))["data"],
+            json!("7:1:2")
+        );
 
         let answer = call("continue_watching", json!({ "state": { "progress": {} }, "limit": 20 }));
         assert_eq!(answer["data"], json!([]));

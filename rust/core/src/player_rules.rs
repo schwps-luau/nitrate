@@ -35,14 +35,14 @@ fn text(value: Option<&Value>) -> String {
 pub fn flatten(seasons: &Value) -> Vec<Value> {
     let mut out: Vec<(f64, f64, Value)> = Vec::new();
     for season in seasons.as_array().cloned().unwrap_or_default() {
-        let season_no = num(season.get("season"));
+        let season_no = js_num(season.get("season"));
         for episode in season
             .get("episodes")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default()
         {
-            let episode_no = num(episode.get("episode"));
+            let episode_no = js_num(episode.get("episode"));
             out.push((
                 season_no,
                 episode_no,
@@ -72,12 +72,12 @@ pub fn find_episode(seasons: &Value, season: Option<f64>, episode: Option<f64>) 
     let wanted_episode = episode.unwrap_or(wanted_season);
     if let Some(exact) = list
         .iter()
-        .find(|row| num(row.get("season")) == wanted_season && num(row.get("episode")) == wanted_episode)
+        .find(|row| js_num(row.get("season")) == wanted_season && js_num(row.get("episode")) == wanted_episode)
     {
         return exact.clone();
     }
     list.iter()
-        .find(|row| num(row.get("season")) == wanted_season)
+        .find(|row| js_num(row.get("season")) == wanted_season)
         .cloned()
         .unwrap_or_else(|| list[0].clone())
 }
@@ -497,6 +497,26 @@ mod tests {
             "S1E3"
         );
         assert!(find_episode(&json!([]), Some(1.0), Some(1.0)).is_null());
+    }
+
+    #[test]
+    fn string_episode_numbers_still_resolve_the_row() {
+        let list = json!([
+            { "season": "5", "episodes": [
+                { "episode": "3", "episode_label": "S5E3" },
+                { "episode": "1", "episode_label": "S5E1" },
+                { "episode": "2", "episode_label": "S5E2" }
+            ] }
+        ]);
+        let labels: Vec<String> = flatten(&list)
+            .iter()
+            .map(|row| text(row.get("obj").and_then(|obj| obj.get("episode_label"))))
+            .collect();
+        assert_eq!(labels, vec!["S5E1", "S5E2", "S5E3"]);
+        assert_eq!(
+            text(find_episode(&list, Some(5.0), Some(2.0)).get("obj").and_then(|obj| obj.get("episode_label"))),
+            "S5E2"
+        );
     }
 
     #[test]
