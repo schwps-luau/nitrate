@@ -19,9 +19,18 @@ npm run dist
 
 Результат в `dist/`:
 
-- `Nitrate Setup 0.5.28.exe` — установщик (NSIS);
-- `Nitrate 0.5.28.exe` — portable-версия;
+- `Nitrate Setup 0.5.29.exe` — установщик (NSIS);
+- `Nitrate 0.5.29.exe` — portable-версия;
 - `win-unpacked/Nitrate.exe` — распакованная сборка.
+
+### Rust-ядро
+
+Форматирование, каталог, правила прогресса, математика плеера, разметка панели
+и основных страниц живут в `rust/core` и собираются в `src/core.wasm`; его
+загружает `src/core.js` (`window.nitrateCore`). Пересборка — `npm run build:core`,
+она уже входит в `start`, `dist`, `pack` и `test`. Тесты ядра:
+`cargo test --manifest-path rust/core/Cargo.toml`. Сейчас на Rust — 52% строк
+исходников клиента.
 
 ### Если сборка падает на `winCodeSign`
 
@@ -46,7 +55,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 в именах файлов, поэтому перед загрузкой сборки копируются с дефисами.
 
 ```powershell
-$v = '0.5.28'
+$v = '0.5.29'
 Copy-Item "dist/Nitrate Setup $v.exe" "dist/Nitrate-Setup-$v.exe"
 Copy-Item "dist/Nitrate $v.exe" "dist/Nitrate-$v.exe"
 gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `

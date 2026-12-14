@@ -2,6 +2,12 @@
 (function () {
   'use strict';
 
+  /* The wasm build of `rust/core` (`src/core.js`). It is loaded before this
+     file, and a missing core means a broken install, so fail at boot instead
+     of silently rendering different data. */
+  const core = window.nitrateCore;
+  if (!core) throw new Error('core: src/core-wasm.js did not load');
+
   const view = document.getElementById('view');
   const nav = document.getElementById('nav');
 
@@ -127,43 +133,26 @@
     return text.trim();
   }
 
+  /* Every builder below is markup from `rust/core/src/pages.rs`. */
   function icon(name, cls) {
-    return `<svg class="icon${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+    return core.icon(name, cls || '');
   }
 
+  /* Formatting lives in `rust/core/src/format.rs`. */
   function fmtViews(n) {
-    if (!n && n !== 0) return '';
-    if (n >= 1e6) return (n / 1e6).toFixed(1).replace('.', ',') + ' млн';
-    if (n >= 1e3) return Math.round(n / 1e3) + ' тыс.';
-    return String(n);
+    return core.fmtViews(n);
   }
 
   function fmtDuration(minutes) {
-    if (!minutes) return '';
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
-    return (h ? h + ' ч ' : '') + (m ? m + ' мин' : '');
+    return core.fmtDuration(minutes);
   }
 
   function plural(n, one, few, many) {
-    const num = Math.abs(Number(n)) % 100;
-    const last = num % 10;
-    if (num > 10 && num < 20) return many;
-    if (last === 1) return one;
-    if (last >= 2 && last <= 4) return few;
-    return many;
+    return core.plural(Number(n), one, few, many);
   }
 
   function episodeDisplayName(raw, label) {
-    const t = String(raw || '').trim();
-    if (!t) return 'Серия ' + label;
-    /* "1. The Desert Rose" — the number is already in the badge. */
-    const clean = t.replace(/^\s*\d+\s*[.)\-–—]\s*/, '').trim();
-    if (!clean) return 'Серия ' + label;
-    if (/сезон/i.test(clean) && /серия|эпизод/i.test(clean)) return 'Серия ' + label;
-    if (/^сезон\s+\d+/i.test(clean)) return 'Серия ' + label;
-    if (/^\d+\s*(сезон|серия|эпизод)/i.test(clean)) return 'Серия ' + label;
-    return clean;
+    return core.episodeDisplayName(raw, String(label));
   }
 
   const EP_TITLE_CACHE_KEY = 'nitrate.episodeTitles.v1';
@@ -230,30 +219,12 @@
   }
 
   function progressPercent(entry) {
-    if (!entry || !entry.duration) return 0;
-    return Math.max(0, Math.min(100, Math.round((entry.position / entry.duration) * 100)));
+    return core.progressPercent(entry);
   }
 
-  /* Screen time wins. The API's `order` is billing order, and on long-running
-     series it can put a lead far down the list (Amanda Righetti: order 249,
-     episode_count 139), so billing is only a tiebreak. Titles without episode
-     counts (films) keep their billing order. */
+  /* Screen time wins, billing is the tiebreak — `rank_cast` in Rust. */
   function rankCast(list) {
-    const actors = Array.isArray(list) ? list.slice() : [];
-    if (actors.length < 2) return actors;
-    const hasEpisodes = actors.some((x) => (x.episode_count || 0) > 0);
-    return actors
-      .map((x, i) => ({ x, i }))
-      .sort((a, b) => {
-        if (hasEpisodes) {
-          const eps = (b.x.episode_count || 0) - (a.x.episode_count || 0);
-          if (eps) return eps;
-        }
-        const ord = (a.x.order ?? 9999) - (b.x.order ?? 9999);
-        if (ord) return ord;
-        return a.i - b.i;
-      })
-      .map((s) => s.x);
+    return core.rankCast(list);
   }
 
   function settings() {
@@ -304,11 +275,8 @@
       .find((el) => el.dataset.season === s && el.dataset.episode === e);
     if (!card) return;
     const prog = (state.progress || {})[id + ':' + s + ':' + e] || null;
-    const position = Number(prog && prog.position) || 0;
-    const duration = Number(prog && prog.duration) || 0;
     const flag = (state.watched || {})[id + ':' + s + ':' + e];
-    const watched = flag === 1 ? true : flag === 0 ? false
-      : (position > 20 || (duration > 0 && position / duration >= 0.05));
+    const watched = core.isWatched(prog, flag);
     card.classList.toggle('watched', watched);
     const mark = card.querySelector('.ep-mark');
     if (mark) {
@@ -323,83 +291,46 @@
   const Store = {
     settings,
     patchSettings,
+    /* Progress rules (audio carry-over, the hidden «continue» card, the 400
+       entry trim) live in `rust/core/src/state_rules.rs`; the call returns the
+       whole state, which we copy back in place so every closure keeps working
+       with the same object. */
     saveProgress(key, entry) {
       if (!key) return;
-      state.progress = state.progress || {};
-      const prev = state.progress[key];
-      /* An unknown audio track must not erase the one the phone remembered. */
-      if (prev && prev.audioTitle && !entry.audioTitle) {
-        entry = { ...entry, audioTitle: prev.audioTitle };
-      }
-      state.progress[key] = entry;
-      if (state.hiddenContinue && state.hiddenContinue[String(entry.id)]) delete state.hiddenContinue[String(entry.id)];
-      const entries = Object.entries(state.progress);
-      if (entries.length > 400) {
-        entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
-        state.progress = Object.fromEntries(entries.slice(0, 400));
-      }
+      Object.assign(state, core.saveProgress(state, key, entry, 400));
       saveState();
       invalidateViews(isLibraryView);
       queueOfficialProgress(state.progress[key]);
       refreshEpisodeMark(entry.id, entry.season, entry.episode);
     },
     progressFor(id) {
-      const list = Object.values(state.progress || {}).filter((p) => String(p.id) === String(id));
-      list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      return list[0] || null;
+      return core.pickProgress(state.progress || {}, String(id));
     },
     progressForEpisode(id, season, episode) {
-      return (state.progress || {})[id + ':' + (season ?? 0) + ':' + (episode ?? 0)] || null;
+      return (state.progress || {})[core.progressKey(id, season ?? 0, episode ?? 0)] || null;
     },
     /* A manual mark that overrides the position-based heuristic. 1 = watched,
        0 = explicitly unwatched, null = no opinion (fall back to progress). */
     watchedFlag(id, season, episode) {
-      const v = (state.watched || {})[id + ':' + (season ?? 0) + ':' + (episode ?? 0)];
-      return v === 1 ? true : v === 0 ? false : null;
+      const key = core.progressKey(id, season ?? 0, episode ?? 0);
+      return core.watchedFlag((state.watched || {})[key]);
     },
     setEpisodeWatched(id, season, episode, watched) {
-      const key = id + ':' + (season ?? 0) + ':' + (episode ?? 0);
-      state.watched = state.watched || {};
-      state.watched[key] = watched ? 1 : 0;
-      if (!watched) {
-        state.progress = state.progress || {};
-        delete state.progress[key];
-      }
+      const next = core.setEpisodeWatched(state, id, season ?? 0, episode ?? 0, watched);
+      Object.assign(state, next);
       saveState();
       invalidateViews((k) => k.startsWith('#/title') || k.startsWith('#/library') || k.startsWith('#/home'));
       refreshEpisodeMark(id, season, episode);
     },
+    /* One card per title: a series may have several episode entries, and the
+       freshest one is the resume point. Entries at 0:00 still count when the
+       account says "you are on S5E7" — that is how the phone reports it. */
     continueWatching() {
-      /* One card per title: a series may have several episode entries, and the
-         freshest one is the resume point. Entries at 0:00 still count when the
-         account says "you are on S5E7" — that is how the phone reports it. */
-      const hidden = state.hiddenContinue || {};
-      const byTitle = new Map();
-      Object.values(state.progress || {}).forEach((p) => {
-        if (!p || !p.duration) return;
-        /* Removed by hand: stay removed until something newer is watched. */
-        const hideAt = Number(hidden[String(p.id)] || 0);
-        if (hideAt && (p.updatedAt || 0) <= hideAt) return;
-        const seriesStart = Number(p.season) > 0 && p.position >= 0;
-        if (!(p.position > 20 || seriesStart)) return;
-        if (p.position >= p.duration - 15) return;
-        const key = String(p.id);
-        const prev = byTitle.get(key);
-        if (!prev || (p.updatedAt || 0) > (prev.updatedAt || 0)) byTitle.set(key, p);
-      });
-      return Array.from(byTitle.values())
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        .slice(0, 20);
+      return core.continueWatching(state, 20);
     },
     forgetProgress(id) {
       const key = String(id);
-      state.progress = state.progress || {};
-      Object.keys(state.progress).forEach((k) => {
-        const entry = state.progress[k];
-        if (entry && String(entry.id) === key) delete state.progress[k];
-      });
-      state.hiddenContinue = state.hiddenContinue || {};
-      state.hiddenContinue[key] = Date.now();
+      Object.assign(state, core.forgetProgress(state, key, Date.now()));
       saveState();
       invalidateViews((k) => k.startsWith('#/home') || k.startsWith('#/library'));
       if (officialToken()) {
@@ -411,31 +342,15 @@
       return !!(state.favorites || {})[String(id)];
     },
     toggleFavorite(item) {
-      state.favorites = state.favorites || {};
-      const key = String(item.id);
-      if (state.favorites[key]) delete state.favorites[key];
-      else {
-        state.favorites[key] = {
-          id: item.id,
-          title: item.title || item.name,
-          poster: item.poster,
-          year: item.year,
-          type: item.type,
-          addedAt: Date.now()
-        };
-      }
+      const result = core.toggleFavorite(state, item, Date.now());
+      Object.assign(state, result.state);
       saveState();
       invalidateViews(isLibraryView);
-      const on = !!state.favorites[key];
-      officialFavorite(item, on);
-      return on;
+      officialFavorite(item, result.on);
+      return result.on;
     },
     addHistory(item) {
-      state.history = (state.history || []).filter((h) => String(h.id) !== String(item.id));
-      state.history.unshift({ id: item.id, title: item.title || item.name, poster: item.poster, year: item.year, type: item.type, at: Date.now() });
-      state.history = state.history.slice(0, 120);
-      /* Opening a title again undoes a manual deletion. */
-      if (state.historyHidden) delete state.historyHidden[String(item.id)];
+      Object.assign(state, core.addHistory(state, item, Date.now()));
       saveState();
       invalidateViews((key) => key.startsWith('#/home') || key.startsWith('#/library'));
     }
@@ -465,7 +380,7 @@
   }
 
   function validEmail(value) {
-    return /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(value);
+    return core.validEmail(value);
   }
 
   function emptyLibrary() {
@@ -588,26 +503,7 @@
   }
 
   function mergeLibrary(base, incoming) {
-    const favorites = { ...((base && base.favorites) || {}) };
-    Object.entries(incoming.favorites || {}).forEach(([key, item]) => {
-      const old = favorites[key];
-      if (!old || (item.addedAt || 0) >= (old.addedAt || 0)) favorites[key] = item;
-    });
-    const progress = { ...((base && base.progress) || {}) };
-    Object.entries(incoming.progress || {}).forEach(([key, item]) => {
-      const old = progress[key];
-      if (!old || (item.updatedAt || 0) >= (old.updatedAt || 0)) progress[key] = item;
-    });
-    const seen = new Map();
-    [...((base && base.history) || []), ...(incoming.history || [])].forEach((item) => {
-      if (!item || !item.id) return;
-      const key = String(item.id);
-      const old = seen.get(key);
-      if (!old || (item.at || 0) >= (old.at || 0)) seen.set(key, item);
-    });
-    const history = Array.from(seen.values()).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 120);
-    const watched = { ...((base && base.watched) || {}), ...(incoming.watched || {}) };
-    return { favorites, progress, history, watched };
+    return core.mergeLibrary(base || {}, incoming || {});
   }
 
   async function applySyncCode(rawCode) {
@@ -674,35 +570,15 @@
   }
 
   function jwtExpiry(token) {
-    try {
-      const part = String(token).split('.')[1];
-      if (!part) return 0;
-      const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
-      return Number(json.exp || 0) * 1000;
-    } catch {
-      return 0;
-    }
+    return core.jwtExpiry(token);
   }
 
   function officialErrorText(res) {
-    const data = res && res.data;
-    if (typeof data === 'string' && data.trim()) return data.trim();
-    if (data && typeof data === 'object') {
-      const message = data.message || data.error_description || data.error || data.code;
-      if (message) return String(message);
-    }
-    return 'Сервер Lift вернул ' + ((res && res.status) || 'ошибку сети');
+    return core.errorText(res);
   }
 
   function friendlyOfficialError(message) {
-    const text = String(message || '');
-    if (/user_not_found|not_found/i.test(text)) return 'Аккаунт Lift с таким e-mail не найден';
-    if (/invalid_password|wrong_password|invalid_credentials|invalid_grant/i.test(text)) return 'Неверный пароль Lift';
-    if (/not_verified|email_not/i.test(text)) return 'E-mail не подтверждён. Подтвердите его в письме от Lift и войдите снова.';
-    if (/already_exists|already_exists|user_exists|taken/i.test(text)) return 'Такой аккаунт Lift уже существует';
-    if (/unauthorized|invalid_token|token_expired/i.test(text)) return 'Сессия Lift истекла, войдите снова';
-    if (/invalid JSON/i.test(text)) return 'Сервер Lift отклонил запрос';
-    return text || 'Не удалось связаться с сервером Lift';
+    return core.friendlyError(message);
   }
 
   async function officialRequest(path, options = {}) {
@@ -824,24 +700,9 @@
     }
   }
 
+  /* Payload shape, unwrapping and conflict rules are `account.rs`. */
   function officialProgressPayload(entry) {
-    if (!entry || entry.id == null) return null;
-    const position = Number(entry.position) || 0;
-    const duration = Number(entry.duration) || 0;
-    if (!(position > 0)) return null;
-    const season = Number(entry.season) || 0;
-    const episode = String(entry.episode ?? '').trim();
-    const isSeries = season > 0 && episode !== '';
-    return {
-      id: Math.floor(Number(entry.id)),
-      season: isSeries ? season : 0,
-      episode: isSeries ? episode : '',
-      position: Math.round(position * 100) / 100,
-      duration: Math.round(duration * 100) / 100,
-      subtitlesDisabled: !!entry.subtitlesDisabled,
-      audioTitle: String(entry.audioTitle || ''),
-      subtitleLabel: String(entry.subtitleLabel || '')
-    };
+    return core.progressPayload(entry);
   }
 
   function queueOfficialProgress(entry) {
@@ -886,50 +747,15 @@
   }
 
   function unwrapProgress(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    return raw.progress || raw.item || raw.data || raw.result || raw;
+    return core.unwrapProgress(raw);
   }
 
   function serverProgressToEntry(raw, id, meta) {
-    const progress = unwrapProgress(raw);
-    if (!progress || typeof progress !== 'object') return null;
-    const position = Number(progress.position ?? (Number(progress.positionMs) / 1000)) || 0;
-    const duration = Number(progress.duration ?? (Number(progress.durationMs) / 1000)) || 0;
-    const season = Number(progress.season) || 0;
-    const episode = String(progress.episode ?? '').trim();
-    /* The phone stores "you are on S5E7, 0:00" as a real entry. Keep it so the
-       desktop resumes the same episode; films still need a real position. */
-    if (!(position > 0) && !(season > 0 && episode !== '')) return null;
-    const updatedAt = Number(
-      progress.updatedAt || progress.updated_at || progress.updatedAtMs || progress.updated_at_ms || progress.lastUpdatedAt || 0
-    ) || 0;
-    return {
-      id: String(id),
-      title: (meta && meta.title) || '',
-      poster: (meta && meta.poster) || '',
-      year: (meta && meta.year) || '',
-      type: (meta && meta.type) || '',
-      season: season > 0 ? season : 0,
-      episode: season > 0 ? episode : '',
-      position,
-      duration,
-      subtitlesDisabled: !!progress.subtitlesDisabled,
-      audioTitle: String(progress.audioTitle || ''),
-      subtitleLabel: String(progress.subtitleLabel || ''),
-      updatedAt,
-      source: 'lift'
-    };
+    return core.serverProgress(raw, String(id), meta || {});
   }
 
   function chooseProgress(local, remote) {
-    if (!remote) return local || null;
-    if (!local) return remote;
-    if (Date.now() - (local.updatedAt || 0) < 60000) return local;
-    const localAt = local.updatedAt || 0;
-    const remoteAt = remote.updatedAt || 0;
-    if (remoteAt > localAt) return remote;
-    if (!remoteAt && (remote.position || 0) > (local.position || 0) + 30) return remote;
-    return local;
+    return core.chooseProgress(local, remote, Date.now());
   }
 
   async function officialSyncTitle(id, meta) {
@@ -971,12 +797,11 @@
   }
 
   function contentIdOf(item) {
-    return String((item && (item.id ?? item.contentId)) ?? '').trim();
+    return core.contentIdOf(item);
   }
 
   function idValue(id) {
-    const raw = String(id);
-    return /^\d+$/.test(raw) ? Number(raw) : raw;
+    return core.idValue(id);
   }
 
   async function infoBatch(ids) {
@@ -996,7 +821,7 @@
      of the second-byte characters. Detecting it lets a pull repair titles that
      were saved broken instead of trusting them forever. */
   function looksBroken(text) {
-    return /[РС][ЂЃ‚ѓ„…†‡€‰Љ‹ЊЌЋЏђ‘’“”•–—™љ›њќћџ]/.test(String(text || ''));
+    return core.looksBroken(text);
   }
 
   function knownMeta(id) {
@@ -1010,26 +835,8 @@
   }
 
   function metaOf(id, batch) {
-    const key = String(id);
-    const item = batch.get(key);
-    if (item) {
-      return {
-        title: item.name || item.title || '',
-        poster: item.poster || '',
-        year: item.year || '',
-        type: item.type || ''
-      };
-    }
-    const known = knownMeta(key);
-    if (known) {
-      return {
-        title: known.title || '',
-        poster: known.poster || '',
-        year: known.year || '',
-        type: known.type || ''
-      };
-    }
-    return { title: '', poster: '', year: '', type: '' };
+    const map = batch instanceof Map ? Object.fromEntries(batch) : batch;
+    return core.metaOf(String(id), map, state.favorites || {}, state.progress || {}, state.history || []);
   }
 
   /* One pull covers everything the account knows: favourites, progress and the
@@ -1412,20 +1219,7 @@
      keep the old spinner. These two small components replace both with the
      same neutral surfaces as the rest of the app. */
   function ddSelect(opts) {
-    const options = opts.options || [];
-    const wanted = opts.value == null ? '' : String(opts.value);
-    const current = options.find(([v]) => String(v) === wanted) || options[0] || ['', ''];
-    return `<div class="dd">
-      <input type="hidden"${opts.id ? ` id="${opts.id}"` : ''}${opts.filter ? ` data-filter="${opts.filter}"` : ''} value="${esc(current[0])}">
-      <button class="dd-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-        <span class="dd-value">${esc(current[1])}</span>
-        <svg class="icon xs dd-caret" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-      </button>
-      <div class="dd-menu" role="listbox" hidden>
-        ${options.map(([v, label]) => `<button class="dd-opt${String(v) === String(current[0]) ? ' active' : ''}" type="button" role="option" data-value="${esc(v)}">` +
-          `<span>${esc(label)}</span><svg class="icon xs dd-tick" aria-hidden="true"><use href="#i-check"/></svg></button>`).join('')}
-      </div>
-    </div>`;
+    return core.ddSelect(opts);
   }
 
   function numField(opts) {
@@ -1540,66 +1334,33 @@
   }
 
   function posterImg(url, alt, cls) {
-    if (!url) return `<div class="img-ph ${cls || ''}" role="img" aria-label="${esc(alt || '')}"></div>`;
-    return `<img class="${cls || ''}" loading="lazy" src="${esc(url)}" alt="${esc(alt || '')}" draggable="false">`;
+    return core.poster(url || '', alt || '', cls || '');
   }
 
-  /* «Джон де Ланси» reads as «ДЛ», not «ДД». */
+  /* «Джон де Ланси» reads as «ДЛ», not «ДД» — `person_initials` in Rust. */
   function personInitials(name) {
-    const words = String(name || '').trim().split(/\s+/)
-      .filter((w) => w && !/^(?:де|да|ди|ла|ле|ван|фон|дер|дель|аль|эль|of|the|de|da|di|la|le|van|von|der|al)$/i.test(w));
-    return words.slice(0, 2).map((w) => w[0] || '').join('').toUpperCase() || '?';
+    return core.personInitials(name);
   }
 
-  function typeWord(item) {
-    const t = Number(item && item.type);
-    if (t === 2) return 'мультфильм';
-    if (t === 3) return 'сериал';
-    if (t === 4) return 'аниме';
-    return 'фильм';
-  }
-
+  /* The favourite flag is the only part of a card the renderer owns. */
   function card(item, opts = {}) {
-    const fav = Store.isFavorite(item.id);
-    const pct = opts.progress ? progressPercent(opts.progress) : 0;
-    const sub = [item.year, item.quality].filter(Boolean).join(' · ');
-    const title = item.name || item.title || '';
-    return `
-      <div class="card" role="button" tabindex="0" data-id="${esc(item.id)}" data-title="${esc(title)}" data-poster="${esc(item.poster || '')}" data-year="${esc(item.year || '')}" data-type="${esc(item.type || 0)}" data-action="open">
-        <div class="card-poster">
-          ${posterImg(item.poster, title)}
-          ${item.quality ? `<span class="card-badge quality">${esc(item.quality)}</span>` : ''}
-          ${opts.remove
-            ? `<button class="card-x" data-action="unfav" data-id="${esc(item.id)}" title="Убрать из избранного" aria-label="Убрать из избранного"><svg class="icon sm"><use href="#i-close"/></svg></button>`
-            : `<button class="card-fav ${fav ? 'on' : ''} ${item.quality ? 'quality-offset' : ''}" data-action="fav" data-id="${esc(item.id)}" title="В избранное">${icon('heart', 'sm')}</button>`}
-          ${pct ? `<div class="card-progress"><i style="width:${pct}%"></i></div>` : ''}
-        </div>
-        <div class="card-title">${esc(title)}</div>
-        <div class="card-sub">${esc(sub)}${item.serial_status ? ' · ' + esc(item.serial_status) : ''}</div>
-      </div>`;
+    return core.card(item, { ...opts, fav: Store.isFavorite(item.id) });
   }
 
   function rowSection(title, items, opts = {}) {
-    if (!items || !items.length) return '';
-    const more = opts.more ? `<button class="section-more" data-action="more" data-href="${esc(opts.more)}">Смотреть все${icon('chevron-right', 'sm')}</button>` : '';
-    return `
-      <section class="row-block">
-        <div class="section-head"><div class="section-title">${esc(title)}</div>${more}</div>
-        <div class="row-scroll">${items.map((it) => card(it, opts)).join('')}</div>
-      </section>`;
+    return core.rowSection({
+      title,
+      more: opts.more || '',
+      items: items.map((it) => ({ ...it, fav: Store.isFavorite(it.id) }))
+    });
   }
 
   function skeletonHome() {
-    const row = `
-      <section class="row-block">
-        <div class="section-head"><div class="skeleton" style="width:180px;height:20px"></div></div>
-        <div class="sk-row">${Array.from({ length: 8 }).map(() => `<div class="sk-card"><div class="skeleton sk-poster"></div><div class="skeleton sk-line"></div><div class="skeleton sk-line short"></div></div>`).join('')}</div>
-      </section>`;
-    return `<div class="page"><div class="skeleton" style="height:280px;border-radius:16px;margin-bottom:26px"></div><div class="rows">${row}${row}${row}</div></div>`;
+    return core.skeletonHome();
   }
 
   function skeletonGrid() {
-    return `<div class="page"><div class="skeleton" style="width:240px;height:32px;margin-bottom:24px"></div><div class="grid">${Array.from({ length: 18 }).map(() => `<div class="sk-card"><div class="skeleton sk-poster"></div><div class="skeleton sk-line"></div></div>`).join('')}</div></div>`;
+    return core.skeletonGrid();
   }
 
   /* ----------------------------------------------------------------- home */
@@ -1625,61 +1386,20 @@
     if (token !== routeToken) return;
 
     const heroGenres = (heroInfo && heroInfo.info && heroInfo.info.genre) || [];
-    const heroDesc = (heroInfo && heroInfo.info && heroInfo.info.description) || heroItem?.origin_name || '';
-
-    const hero = heroItem ? `
-      <div class="hero fx-host" data-fx-surface>
-        <div class="hero-bg" style="background-image:url('${esc(heroItem.poster)}')"></div>
-        <div class="hero-shade"></div>
-        <canvas class="fx-surface" aria-hidden="true"></canvas>
-        <div class="hero-inner">
-          <div class="tilt-card">
-            ${posterImg(heroItem.poster, heroItem.name, 'hero-poster')}
-            <span class="tilt-glare"></span>
-          </div>
-          <div class="hero-info">
-            <div class="hero-kicker">Новинка · ${esc(typeWord(heroItem))}</div>
-            <h1 class="hero-title">${esc(heroItem.name)}</h1>
-            <div class="hero-meta">
-              ${heroItem.year ? `<span>${heroItem.year}</span>` : ''}
-              ${heroItem.quality ? `<span>${esc(heroItem.quality)}</span>` : ''}
-              ${heroItem.kp_rating ? `<span>КП ${heroItem.kp_rating}</span>` : ''}
-              ${heroItem.imdb_rating ? `<span>IMDb ${heroItem.imdb_rating}</span>` : ''}
-              ${heroGenres.length ? `<span>${esc(heroGenres.slice(0, 3).join(' · '))}</span>` : ''}
-              ${heroItem.serial_status ? `<span>${esc(heroItem.serial_status)}</span>` : ''}
-            </div>
-            <div class="hero-desc">${esc(heroDesc)}</div>
-            <div class="hero-actions">
-              <span class="star-border"><button class="btn primary" data-action="play" data-id="${esc(heroItem.id)}">${icon('play', 'sm')}Смотреть</button></span>
-              <button class="btn" data-action="open" data-id="${esc(heroItem.id)}">Подробнее</button>
-            </div>
-          </div>
-        </div>
-      </div>` : '';
-
+    const heroDesc = (heroInfo && heroInfo.info && heroInfo.info.description) || (heroItem && heroItem.origin_name) || '';
     const cont = Store.continueWatching();
-    const contRow = cont.length ? `
-      <section class="row-block">
-        <div class="section-head"><div class="section-title">Продолжить просмотр</div>
-          <button class="section-more" data-action="more" data-href="#/library">Все${icon('chevron-right', 'sm')}</button></div>
-        <div class="row-scroll">
-          ${cont.map((p) => `
-            <div class="card" role="button" tabindex="0" data-action="open" data-id="${esc(p.id)}" data-continue data-cont-id="${esc(p.id)}" data-cont-season="${esc(p.season || '')}" data-cont-episode="${esc(p.episode || '')}" data-cont-title="${esc(p.episodeTitle || '')}">
-              <div class="card-poster">
-                ${posterImg(p.poster, p.title)}
-                <button class="card-x" data-action="forget" data-id="${esc(p.id)}" title="Убрать из продолжения" aria-label="Убрать из продолжения"><svg class="icon sm"><use href="#i-close"/></svg></button>
-                <div class="card-progress"><i style="width:${progressPercent(p)}%"></i></div>
-              </div>
-              <div class="card-title">${esc(p.title)}</div>
-              ${(p.episode || p.episodeTitle) ? `<div class="card-sub" data-cont-sub>${esc([
-                p.episode ? 'Серия ' + p.episode : '',
-                p.episodeTitle || ''
-              ].filter(Boolean).join(' · '))}</div>` : ''}
-            </div>`).join('')}
-        </div>
-      </section>` : '';
 
-    setView(`<div class="page">${hero}<div class="rows">${contRow}${data.map((r) => rowSection(r.title, r.items, { more: r.more })).join('')}</div></div>`);
+    setView(core.homePage({
+      hero: heroItem,
+      heroGenres,
+      heroDesc,
+      continue: cont,
+      rows: data.map((row) => ({
+        title: row.title,
+        more: row.more || '',
+        items: row.items.map((it) => ({ ...it, fav: Store.isFavorite(it.id) }))
+      }))
+    }));
     hydrateContinueTitles().catch(() => {});
   }
 
@@ -2440,13 +2160,9 @@
     }
   }
 
+  /* `norm_name` in Rust: case, ё, parenthesised groups, punctuation. */
   function normName(value) {
-    return String(value || '')
-      .toLowerCase()
-      .replace(/ё/g, 'е')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/[^a-zа-я0-9]+/gi, ' ')
-      .trim();
+    return core.normName(value);
   }
 
   async function wikidataCredits(imdb) {
@@ -2832,66 +2548,11 @@
     const nameFor = graph.nameFor;
     const year = graph.year;
 
-    const byRu = new Map();
-    const byEn = new Map();
-    const byChar = new Map();
-    for (const actor of actors) {
-      const ru = normName(actor.name);
-      if (ru) {
-        if (!byRu.has(ru)) byRu.set(ru, actor);
-        /* The catalogue keeps guests under their original name too
-           (`name_language: "en"`), so the Russian label and the English
-           credit can point at the same catalogue entry. */
-        if (!byEn.has(ru)) byEn.set(ru, actor);
-      }
-      /* Episode credits only carry English names, so the character is the
-         reliable bridge when the Russian label differs. */
-      const chars = Array.isArray(actor.characters) ? actor.characters : [actor.character];
-      for (const value of chars) {
-        const key = normName(value);
-        if (key && !byChar.has(key)) byChar.set(key, actor);
-      }
-    }
-
-    /* The billing block of the episode itself. No regular/plot filtering and
-       no rename table: whatever IMDb credits for this episode is the list,
-       and the character name is the name used in this episode. */
-    const items = [];
-    for (const credit of credits) {
-      if (items.length >= CAST_ACTOR_LIMIT) break;
-      const info = nameFor(credit.imdb) || {};
-      const ru = String(info.ru || '').trim();
-      const en = String(credit.en || '').trim();
-      const hit = (en && byEn.get(normName(en))) ||
-        (ru && byRu.get(normName(ru))) ||
-        [credit.character, ...(credit.characters || [])]
-          .map((value) => byChar.get(normName(value)))
-          .find(Boolean) || null;
-      const name = (hit && hit.name) || ru || en;
-      if (!name) continue;
-      const role = String(credit.character || '').trim();
-      /* The title page and the cast tab must show the same face, so a
-         catalogue portrait is taken verbatim. IMDb's own headshot (already in
-         this credit) covers everyone else without a request. Only a row with
-         neither goes to the year-matched search in the main process. */
-      const catalogPhoto = hit
-        ? String(hit.avatar_url || hit.photo_url || hit.profile_url || '')
-        : '';
-      items.push({
-        key: credit.imdb || (normName(en) + '|' + normName(role)),
-        /* The catalogue id lets the player open the actor page; guests who are
-           only in IMDb credits keep no id and stay unclickable cards. */
-        id: hit && hit.id ? hit.id : null,
-        name,
-        role,
-        alias: '',
-        photo: catalogPhoto || String(credit.img || ''),
-        photoKind: catalogPhoto ? 'catalog' : (credit.img ? 'imdb' : ''),
-        imdbId: credit.imdb,
-        en,
-        year
-      });
-    }
+    /* Which catalogue actor a credit belongs to, what the row is called and
+       which photo wins is `episode_cast` in `rust/core/src/cast.rs`. */
+    const names = {};
+    for (const credit of credits) names[credit.imdb] = nameFor(credit.imdb) || null;
+    const items = core.episodeCast(actors, credits, names, year, CAST_ACTOR_LIMIT);
     if (!items.length) return null;
     fillPortraits(items);
     return items;
@@ -3010,26 +2671,10 @@
     }
   };
 
+  /* `pick_project` in Rust: original title first, then the Russian name, and
+     the year is a hard filter within ±1. */
   function pickProject(row, items) {
-    const ru = normName(row.ru);
-    const en = normName(row.en);
-    let best = null;
-    let bestScore = 0;
-    for (const it of items || []) {
-      const name = normName(it.name);
-      const origin = normName(it.origin_name);
-      const yearOk = !row.year || !it.year || Math.abs(Number(it.year) - row.year) <= 1;
-      if (!yearOk) continue;
-      let score = 0;
-      if (en && origin && origin === en) score = 4;
-      else if (ru && name === ru) score = row.year ? 3 : 2;
-      else if (en && name === en) score = 3;
-      if (score > bestScore) {
-        best = it;
-        bestScore = score;
-      }
-    }
-    return bestScore >= 2 ? best : null;
+    return core.pickProject(row, items || []);
   }
 
   async function fetchPersonProjects(p) {
@@ -3137,53 +2782,19 @@
       return;
     }
     if (token !== routeToken) return;
-    const photo = p.avatar_url || p.photo_url || p.profile_url || '';
-    const f = p.filmography || {};
-    setView(`
-      <div class="page">
-        <div class="title-hero" style="min-height:0;padding:0 0 26px">
-          <div class="title-hero-inner" style="align-items:flex-start">
-            ${posterImg(photo, p.name, 'person-photo')}
-            <div class="title-info">
-              <h1 class="title-name">${esc(p.name)}</h1>
-              <div class="meta-row">
-                ${p.birthday ? `<span class="meta-pill">${esc(p.birthday)}</span>` : ''}
-                ${p.place_of_birth ? `<span class="meta-pill">${esc(p.place_of_birth)}</span>` : ''}
-                ${p.roles && p.roles.length ? `<span class="meta-pill">${esc(p.roles.join(', '))}</span>` : ''}
-                ${f.total ? `<span class="meta-pill">${f.total} работ в базе</span>` : ''}
-              </div>
-              <div class="title-desc">${esc(cleanDescription(p.biography) || 'Биография пока недоступна.')}</div>
-            </div>
-          </div>
-        </div>
-        <section class="row-block person-projects">
-          <div class="section-head">
-            <div class="section-title">Проекты</div>
-            <div class="page-sub">${f.total ? esc(f.total) + ' ' + plural(f.total, 'работа', 'работы', 'работ') + ' в базе' : ''}</div>
-          </div>
-          <div class="grid" id="person-projects">
-            ${Array.from({ length: 6 }, () => '<div class="skeleton" style="aspect-ratio:2/3;border-radius:12px"></div>').join('')}
-          </div>
-        </section>
-      </div>`);
+    setView(core.personPage({
+      name: p.name || '',
+      photo: p.avatar_url || p.photo_url || p.profile_url || '',
+      birthday: p.birthday || '',
+      place_of_birth: p.place_of_birth || '',
+      roles: Array.isArray(p.roles) ? p.roles : [],
+      total: (p.filmography || {}).total || 0,
+      bio: cleanDescription(p.biography) || ''
+    }));
     fillPersonProjects(p, token);
   }
 
   /* --------------------------------------------------------------- library */
-
-  function historyCard(f) {
-    const title = f.title || f.name || '';
-    const sub = [f.year, typeWord(f)].filter(Boolean).join(' · ');
-    return `
-      <div class="card" role="button" tabindex="0" data-id="${esc(f.id)}" data-title="${esc(title)}" data-poster="${esc(f.poster || '')}" data-year="${esc(f.year || '')}" data-type="${esc(f.type || 0)}" data-action="open">
-        <div class="card-poster">
-          ${posterImg(f.poster, title)}
-          <button class="card-x" data-action="forget-history" data-id="${esc(f.id)}" title="Удалить из истории" aria-label="Удалить из истории"><svg class="icon sm"><use href="#i-close"/></svg></button>
-        </div>
-        <div class="card-title">${esc(title)}</div>
-        <div class="card-sub">${esc(sub)}</div>
-      </div>`;
-  }
 
   function renderLibrary(tab, token) {
     const cont = Store.continueWatching();
@@ -3191,65 +2802,18 @@
     const hist = state.history || [];
     const active = ['continue', 'favorites', 'history'].includes(tab) ? tab : 'continue';
 
-    let content = '';
-    if (active === 'continue') {
-      content = cont.length ? `<div class="grid">${cont.map((p) => `
-        <div class="card" role="button" tabindex="0" data-action="open" data-id="${esc(p.id)}">
-          <div class="card-poster">${posterImg(p.poster, p.title)}
-            <button class="card-x" data-action="forget" data-id="${esc(p.id)}" title="Убрать из продолжения" aria-label="Убрать из продолжения"><svg class="icon sm"><use href="#i-close"/></svg></button>
-            ${p.season ? `<span class="card-badge">S${p.season} E${p.episode}</span>` : ''}
-            <div class="card-progress"><i style="width:${progressPercent(p)}%"></i></div>
-          </div>
-          <div class="card-title">${esc(p.title)}</div>
-          <div class="card-sub">${progressPercent(p)}%${p.episodeTitle ? ' · ' + esc(p.episodeTitle) : ''}</div>
-        </div>`).join('')}</div>`
-        : `<div class="empty"><div class="empty-title">Пока ничего не смотрели</div><div class="empty-sub">Запустите фильм или сериал — прогресс сохранится здесь</div></div>`;
-    } else if (active === 'favorites') {
-      content = favs.length ? `<div class="grid">${favs.map((f) => card({ id: f.id, name: f.title, poster: f.poster, year: f.year, type: f.type }, { remove: true })).join('')}</div>`
-        : `<div class="empty"><div class="empty-title">В избранном пусто</div><div class="empty-sub">Нажмите на сердечко на карточке фильма</div></div>`;
-    } else {
-      content = hist.length ? `<div class="grid">${hist.map(historyCard).join('')}</div>`
-        : `<div class="empty"><div class="empty-title">История пуста</div><div class="empty-sub">Здесь появятся открытые вами фильмы</div></div>`;
-    }
-
-    setView(`
-      <div class="page">
-        <div class="page-head">
-          <div><h1 class="page-title">Моё</h1><div class="page-sub">Продолжить просмотр, избранное и история</div></div>
-          ${active === 'history' && hist.length ? `<button class="btn small ghost" data-action="clear-history">Очистить историю</button>` : ''}
-        </div>
-        <div class="lib-tabs">
-          <button class="chip ${active === 'continue' ? 'active' : ''}" data-action="lib-tab" data-key="continue">Продолжить (${cont.length})</button>
-          <button class="chip ${active === 'favorites' ? 'active' : ''}" data-action="lib-tab" data-key="favorites">Избранное (${favs.length})</button>
-          <button class="chip ${active === 'history' ? 'active' : ''}" data-action="lib-tab" data-key="history">История (${hist.length})</button>
-        </div>
-        ${content}
-      </div>`);
+    setView(core.libraryPage({
+      active,
+      continue: cont,
+      favorites: favs,
+      history: hist
+    }));
   }
 
   /* -------------------------------------------------------------- settings */
 
   function navConfigRows(s) {
-    const keys = NAV_ITEMS.map((i) => i.key);
-    const order = (Array.isArray(s.navOrder) ? s.navOrder.filter((k) => keys.includes(k)) : []).slice();
-    keys.forEach((k) => { if (!order.includes(k)) order.push(k); });
-    const hidden = Array.isArray(s.navHidden) ? s.navHidden : NAV_DEFAULT_HIDDEN;
-    return NAV_ITEMS.slice()
-      .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
-      .map((it) => {
-        const fixed = it.key === 'home';
-        const visible = fixed || !hidden.includes(it.key);
-        return `<div class="nav-config-row" data-nav-row="${it.key}">
-          <span class="nav-config-ico">${icon(it.icon, 'sm')}</span>
-          <span class="nav-config-name">${esc(it.label)}${fixed ? '<small>всегда сверху</small>' : ''}</span>
-          <div class="nav-config-move">
-            <button class="mini-btn" type="button" data-nav-move="-1" ${fixed ? 'disabled' : ''} aria-label="Выше">${icon('chevron-up', 'xs')}</button>
-            <button class="mini-btn" type="button" data-nav-move="1" ${fixed ? 'disabled' : ''} aria-label="Ниже">${icon('chevron-down', 'xs')}</button>
-          </div>
-          <button class="switch ${visible ? 'on' : ''}" type="button" data-nav-toggle="${it.key}" ${fixed ? 'disabled' : ''} aria-label="Показывать ${esc(it.label)}"></button>
-        </div>`;
-      })
-      .join('');
+    return core.navRows(s);
   }
 
   async function renderSettings(params, token) {
@@ -3264,178 +2828,13 @@
     const flash = settingsFlash;
     settingsFlash = '';
 
-    setView(`
-      <div class="page">
-        <div class="page-head"><div><h1 class="page-title">Настройки</h1><div class="page-sub">Аккаунт, воспроизведение и подключение</div></div></div>
-        ${flash ? `<div class="settings-flash">${icon('check', 'sm')}${esc(flash)}</div>` : ''}
-        <div class="settings">
-          <div class="setting-card fx-host" data-fx-surface id="account-card">
-            <div class="setting-title">Аккаунт Lift</div>
-            ${official ? `
-              <div class="account-head">
-                <div class="account-avatar${settings().avatar ? ' has-img' : ''}">${avatarContent(official.name || official.email)}</div>
-                <div class="account-id">
-                  <div class="setting-label">${esc(displayName(official.name || official.email))}</div>
-                  <div class="setting-value">${esc(official.email)}</div>
-                </div>
-                <button class="btn small" id="acc-logout">Выйти</button>
-              </div>
-              <div class="setting-desc" style="margin:14px 0 0">Синхронизация включена: прогресс и избранное совпадают с приложением Lift на телефоне. Начните смотреть на телефоне — на компьютере откроется тот же момент.</div>
-              <div id="acc-status" class="setting-value"></div>
-            ` : `
-              <div class="setting-desc">Войдите в аккаунт Lift, чтобы продолжить просмотр с телефона на компьютере и наоборот. Это тот же аккаунт, что в оригинальном приложении.</div>
-              ${acc ? `<div class="account-local">Локальные данные Nitrate сохранены для <b>${esc(acc.email)}</b>. Вход в Lift не выполнен — после входа этот прогресс синхронизируется с телефоном.</div>` : ''}
-              <div class="account-form">
-                <input id="acc-email" type="email" placeholder="E-mail Lift" autocomplete="username" value="${acc ? esc(acc.email) : ''}">
-                <input id="acc-pass" type="password" placeholder="Пароль Lift" autocomplete="current-password">
-                <div class="account-actions">
-                  <button class="btn primary" id="acc-login">Войти в Lift</button>
-                  <button class="btn" id="acc-register">Создать аккаунт</button>
-                </div>
-                <div id="acc-status" class="setting-value"></div>
-              </div>
-            `}
-            <div class="setting-row" style="display:block;margin-top:16px">
-              <div class="setting-label" style="margin-bottom:8px">Код синхронизации Nitrate</div>
-              <textarea id="acc-code" class="account-code" spellcheck="false" placeholder="Создайте код здесь или вставьте код с другого компьютера"></textarea>
-              <div class="account-actions">
-                ${acc ? `<button class="btn small" id="acc-export">Создать код</button><button class="btn small" id="acc-copy">Копировать</button>` : ''}
-                <button class="btn small" id="acc-import">Применить код</button>
-              </div>
-              <div id="acc-import-status" class="setting-value"></div>
-            </div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface id="profile-card">
-            <div class="setting-title">Профиль в клиенте</div>
-            <div class="setting-desc">Имя и аватар видны только в Nitrate. Они не меняют аккаунт Lift и не влияют на синхронизацию.</div>
-            <div class="profile-edit">
-              <div class="profile-avatar${settings().avatar ? ' has-img' : ''}" id="profile-avatar">${avatarContent(displayName(official ? (official.name || official.email) : (acc ? (acc.name || acc.email) : 'Nitrate')))}</div>
-              <div class="profile-fields">
-                <input id="profile-name" type="text" maxlength="32" placeholder="Имя в клиенте" value="${esc(s.profileName || '')}">
-                <div class="account-actions">
-                  <button class="btn small primary" id="profile-save">Сохранить имя</button>
-                  <label class="btn small" for="profile-file">Загрузить аватар</label>
-                  <input id="profile-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-                  <button class="btn small ghost" id="profile-reset" ${s.avatar ? '' : 'hidden'}>Убрать аватар</button>
-                </div>
-              </div>
-            </div>
-            <div id="profile-status" class="setting-value"></div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface>
-            <div class="setting-title">Сервер</div>
-            <div class="setting-desc">Адрес API. Оставьте пустым для автоматического выбора. Активный сервер: <b id="set-base-active">определяется…</b></div>
-            <div style="display:flex;gap:10px">
-              <input id="set-base" type="text" placeholder="https://api.example.com" value="${esc(s.apiBase)}" style="flex:1">
-              <button class="btn" id="set-base-save">Сохранить</button>
-              <button class="btn ghost" id="set-base-test">Проверить</button>
-            </div>
-            <div id="base-status" class="setting-value"></div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface>
-            <div class="setting-title">Оформление</div>
-            <div class="setting-desc">Темы интерфейса и единый живой фон: анимация на заднем плане продолжается внутри героя и панели плеера, а не повторяется отдельно на каждом блоке.</div>
-            <div class="setting-row" style="display:block">
-              <div class="setting-label" style="margin-bottom:8px">Тема интерфейса</div>
-              <div class="chips" id="theme-chips">
-                ${THEMES.map(([key, label, dot]) => `<button class="chip theme-chip ${!s.themeColor && (s.theme || 'graphite') === key ? 'active' : ''}" data-theme="${key}"><i class="theme-dot" style="background:${dot}"></i>${label}</button>`).join('')}
-                <button class="chip theme-chip ${s.themeColor ? 'active' : ''}" data-theme-custom><i class="theme-dot" style="background:${esc(s.themeColor || '#39404c')}"></i>Свой цвет</button>
-              </div>
-              <div class="theme-picker" id="theme-picker" hidden>
-                <div class="theme-picker-head">
-                  <span class="theme-picker-preview" id="theme-preview"></span>
-                  <div>
-                    <div class="setting-label">Своя тема</div>
-                    <div class="theme-picker-hex" id="theme-hex">${esc(s.themeColor || '#39404c')}</div>
-                  </div>
-                </div>
-                <div class="panel-slider">
-                  <label for="theme-hue">Оттенок</label>
-                  <output id="theme-hue-val">210°</output>
-                  <input id="theme-hue" type="range" min="0" max="360" step="1" value="210">
-                </div>
-                <div class="panel-slider">
-                  <label for="theme-sat">Насыщенность</label>
-                  <output id="theme-sat-val">28%</output>
-                  <input id="theme-sat" type="range" min="0" max="100" step="1" value="28">
-                </div>
-                <div class="panel-slider">
-                  <label for="theme-depth">Глубина</label>
-                  <output id="theme-depth-val">100%</output>
-                  <input id="theme-depth" type="range" min="60" max="160" step="5" value="100">
-                </div>
-                <div class="theme-picker-foot">
-                  <span>Цвет применяется ко всему интерфейсу</span>
-                  <button class="btn small" data-theme-reset>Сбросить</button>
-                </div>
-              </div>
-            </div>
-            <div class="setting-row" style="display:block">
-              <div class="setting-label" style="margin-bottom:8px">Анимированный фон</div>
-              <div class="chips" id="bgeffect-chips">
-                ${BG_EFFECTS.map(([key, label]) => `<button class="chip ${(s.bgEffect || 'none') === key ? 'active' : ''}" data-bgeffect="${key}">${label}</button>`).join('')}
-              </div>
-            </div>
-            <div class="setting-row" style="display:block">
-              <div class="setting-label" style="margin-bottom:6px">Яркость фона</div>
-              <input id="set-bgintensity" type="range" min="0" max="100" step="5" value="${Number(s.bgIntensity ?? 45)}" style="width:100%">
-            </div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface>
-            <div class="setting-title">Разделы меню</div>
-            <div class="setting-desc">Оставьте только то, чем пользуетесь, и расставьте разделы в удобном порядке. Каталог внутри страницы по-прежнему содержит все категории.</div>
-            <div class="nav-config" id="nav-config">${navConfigRows(s)}</div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface>
-            <div class="setting-title">Воспроизведение</div>
-            <div class="setting-desc">Плеер использует HLS (hls.js). DASH можно включить как резервный вариант для VP9/AV1.</div>
-            <div class="setting-row">
-              <div><div class="setting-label">Предпочитать DASH (VP9)</div><div class="setting-value">Если HLS работает плохо</div></div>
-              <button class="switch ${s.preferDash ? 'on' : ''}" data-toggle="preferDash"></button>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">Автопереход к следующей серии</div><div class="setting-value">Включать следующую серию после окончания</div></div>
-              <button class="switch ${s.autoNext !== false ? 'on' : ''}" data-toggle="autoNext"></button>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">Качество по умолчанию</div></div>
-              ${ddSelect({ id: 'set-quality', value: s.quality, options: [['auto', 'Авто'], ['1080', '1080p'], ['720', '720p'], ['480', '480p']] })}
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">Шаг перемотки</div></div>
-              ${ddSelect({ id: 'set-seek', value: s.seekStep, options: [5, 10, 15, 30].map((v) => [v, v + ' секунд']) })}
-            </div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface>
-            <div class="setting-title">Данные</div>
-            <div class="setting-desc">${acc ? 'Данные ниже относятся к аккаунту ' + esc(acc.email) + '.' : 'Прогресс, избранное и история хранятся локально на этом компьютере.'}</div>
-            <div class="setting-row">
-              <div><div class="setting-label">Очистить историю</div></div>
-              <button class="btn small" data-clear="history">Очистить</button>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">Очистить избранное</div></div>
-              <button class="btn small" data-clear="favorites">Очистить</button>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">Очистить прогресс просмотра</div></div>
-              <button class="btn small" data-clear="progress">Очистить</button>
-            </div>
-          </div>
-
-          <div class="setting-card fx-host" data-fx-surface>
-            <div class="setting-title">О приложении</div>
-            <div class="setting-desc">Nitrate для Windows · версия ${esc(info.version || '')} · Electron ${esc(info.electron || '')}</div>
-            <div class="setting-desc">Клиент использует открытый каталог сервиса. Все названия, постеры и видео принадлежат их правообладателям.</div>
-          </div>
-        </div>
-      </div>`);
+    setView(core.settingsPage({
+      s,
+      info,
+      flash,
+      official: official ? { name: official.name || '', email: official.email || '' } : null,
+      acc: acc ? { name: acc.name || '', email: acc.email || '' } : null
+    }));
 
     window.nitrate.base().then((value) => {
       if (token !== routeToken) return;
@@ -3443,7 +2842,8 @@
       if (el) el.textContent = value || 'авто';
     }).catch(() => {});
 
-    const baseInput = document.getElementById('set-base');    document.getElementById('set-base-save').onclick = async () => {
+    const baseInput = document.getElementById('set-base');
+    document.getElementById('set-base-save').onclick = async () => {
       const value = baseInput.value.trim();
       patchSettings({ apiBase: value });
       const status = document.getElementById('base-status');
@@ -4272,71 +3672,24 @@
   }
 
   function hexToHsl(hex) {
-    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
-    if (!m) return null;
-    const r = parseInt(m[1], 16) / 255;
-    const g = parseInt(m[2], 16) / 255;
-    const b = parseInt(m[3], 16) / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const l = (max + min) / 2;
-    let h = 0;
-    let s = 0;
-    if (max !== min) {
-      const d = max - min;
-      s = l > .5 ? d / (2 - max - min) : d / (max + min);
-      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-      else if (max === g) h = (b - r) / d + 2;
-      else h = (r - g) / d + 4;
-      h /= 6;
-    }
-    return [h * 360, s * 100, l * 100];
+    return core.hexToHsl(hex);
   }
 
   function hslToHex(h, s, l) {
-    h = ((Number(h) % 360) + 360) % 360 / 360;
-    s = Math.max(0, Math.min(100, Number(s))) / 100;
-    l = Math.max(0, Math.min(100, Number(l))) / 100;
-    if (!s) {
-      const v = Math.round(l * 255);
-      return '#' + [v, v, v].map((x) => x.toString(16).padStart(2, '0')).join('');
-    }
-    const q = l < .5 ? l * (1 + s) : l + s - l * s;
-    const p = 2 * l - q;
-    const hue = (t) => {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      if (t < 1 / 6) return p + (q - p) * 6 * t;
-      if (t < 1 / 2) return q;
-      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-      return p;
-    };
-    return '#' + [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)]
-      .map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+    return core.hslToHex(h, s, l);
   }
 
   /* A custom interface theme is the picked colour turned into a full dark
-     palette: the colour sets the hue, the app keeps its own contrast ramp. */
+     palette: the colour sets the hue, the app keeps its own contrast ramp.
+     The ramp itself is `theme_palette` in `rust/core/src/color.rs`. */
+  const THEME_KEYS = ['--bg', '--bg-deep', '--surface', '--surface-2', '--surface-3', '--line', '--line-2', '--text', '--text-2', '--text-3'];
+
   function applyThemeColor(hex) {
     const root = document.documentElement;
-    const keys = ['--bg', '--bg-deep', '--surface', '--surface-2', '--surface-3', '--line', '--line-2', '--text', '--text-2', '--text-3'];
-    if (!hex) { keys.forEach((k) => root.style.removeProperty(k)); return; }
-    const hsl = hexToHsl(hex);
-    if (!hsl) return;
-    const depth = Math.max(60, Math.min(160, Number(settings().themeDepth ?? 100))) / 100;
-    const h = hsl[0].toFixed(0);
-    const sat = Math.min(26, Math.max(6, hsl[1] * 0.34));
-    const hslStr = (s, l) => 'hsl(' + h + ', ' + s.toFixed(1) + '%, ' + (l * depth).toFixed(1) + '%)';
-    root.style.setProperty('--bg', hslStr(sat * 0.55, 4.2));
-    root.style.setProperty('--bg-deep', hslStr(sat * 0.55, 2.8));
-    root.style.setProperty('--surface', hslStr(sat * 0.8, 6.6));
-    root.style.setProperty('--surface-2', hslStr(sat, 8.8));
-    root.style.setProperty('--surface-3', hslStr(sat, 12.2));
-    root.style.setProperty('--line', 'hsla(' + h + ', ' + sat.toFixed(0) + '%, 92%, .07)');
-    root.style.setProperty('--line-2', 'hsla(' + h + ', ' + sat.toFixed(0) + '%, 92%, .14)');
-    root.style.setProperty('--text', hslStr(Math.min(10, sat * 0.3), 95));
-    root.style.setProperty('--text-2', hslStr(Math.min(12, sat * 0.36), 66));
-    root.style.setProperty('--text-3', hslStr(Math.min(12, sat * 0.36), 47));
+    if (!hex) { THEME_KEYS.forEach((k) => root.style.removeProperty(k)); return; }
+    const depth = Number(settings().themeDepth ?? 100);
+    const palette = core.themePalette(hex, depth);
+    palette.forEach(([key, value]) => root.style.setProperty(key, value));
   }
 
   const bgfx = document.getElementById('bgfx');

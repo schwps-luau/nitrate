@@ -10,10 +10,13 @@ Where things live:
 - `rust/DECISIONS.md` — ADRs, one per decision.
 - `rust/GLOSSARY.md` — domain terms and their Rust names.
 - `rust/research/` — one file per researched topic, primary sources only.
-- `rust/app/` — the Tauri application crate (entry point, commands, window, PiP).
-- `rust/COMMANDS.md` — the IPC contract every command must satisfy.
-- `src/bridge.js` — frontend shim that defines `window.nitrate` on Tauri; inert in Electron.
-- Electron sources — reference only, untouched: `main.js`, `preload.js`, `portrait.js`.
+- `rust/app/` - the Tauri application crate (entry point, commands, window, PiP).
+- `rust/core/` - shared logic crate: `rlib` for Tauri, `core.wasm` for Electron.
+- `src/core.js` - renderer handle for `core.wasm` (`window.nitrateCore`).
+- `src/core-node.cjs` - main-process handle for the same wasm (pixel probes).
+- `rust/COMMANDS.md` - the IPC contract every command must satisfy.
+- `src/bridge.js` - frontend shim that defines `window.nitrate` on Tauri; inert in Electron.
+- Electron shell - the shipping client: `main.js`, `preload.js`, `src/*.js`.
 
 ## Units
 
@@ -30,6 +33,39 @@ Where things live:
 | U9 | Packaging | `package.json` build | open | NSIS + portable, icon, version |
 | U10 | Smoke | `tests/smoke.mjs` | open | drive WebView2 over CDP |
 | U11 | Episode cast graph | `src/app.js` `episodeCastFor` | done | `cast_episode`: IMDb title → episode → credits → Wikidata, 30-day disk cache; cold ~3 s network, warm 0 ms |
+
+## wasm core (`rust/core`)
+
+The renderer calls Rust synchronously: `tools/build-core.mjs` compiles this
+crate for `wasm32-unknown-unknown` into `src/core.wasm`, which `src/core.js`
+instantiates once (base64 payload, `wasm-unsafe-eval` in the CSP) and exposes as
+`window.nitrateCore`. The Tauri build links the same crate as an rlib, so every
+ported rule has one implementation and two hosts.
+
+ABI: `nitrate_alloc` → `nitrate_call(ptr, len) -> (out_ptr << 32) | out_len` →
+`nitrate_free`. Request `{op, payload}`, answer `{ok, data|error}`. The u64
+packing is wasm32-only; native tests call `handle(&[u8])` instead. Pixel probes
+pass a pointer plus `w`/`h` (no JSON arrays).
+
+| Module | Renderer source it replaced |
+| --- | --- |
+| `text.rs` | name normalisation, initials |
+| `catalog.rs` | cast ranking, masterpiece shelf, episode cast |
+| `format.rs` | views, durations, plurals, card/history subtitles |
+| `state_rules.rs` | progress keys, watched marks, history/favourites |
+| `cast.rs` | person portraits and episode billing |
+| `portrait.rs` | portrait regexes, head/skin pixel probes |
+| `color.rs` | hex↔HSL/HSV, palettes, theme tint |
+| `account.rs` | Lift/progress payloads, error text, JWT expiry |
+| `player_rules.rs` | speed/scale/eq/subtitle maths, domains |
+| `panel.rs` | player drawer tabs and preset tables |
+| `pages.rs` | cards, rows, dropdowns, home/library/person/settings pages |
+
+`cargo test --manifest-path rust/core/Cargo.toml` (119 tests) and
+`npm run build:core` gate every change; `npm test` runs the build first. The
+line-count split with the wasm core in place is 52% Rust / 48% JS across
+`src/app.js`, `src/player.js`, `src/bridge.js`, `main.js`, `preload.js`,
+`portrait.js` and every non-`target` `*.rs`.
 
 ## Measured (Electron, cold, fresh profile)
 

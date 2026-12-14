@@ -20,6 +20,10 @@ const { nativeImage, net } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 
+/* The same wasm core the renderer uses: caption matching, head detection and
+   the crop geometry live in `rust/core/src/portrait.rs`. */
+const core = require('./src/core-node.cjs');
+
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
 /* A failed search is remembered for a few days so flipping through episodes
@@ -88,8 +92,6 @@ function fetchText(url, timeout = 7000) {
 
 /* --------------------------------------------------------------- headline */
 
-const MONTHS = 'january|february|march|april|may|june|july|august|september|october|november|december';
-
 /* Getty writes "LOS ANGELES, CA - OCTOBER 25: ... on October 25, 2009 in Los
    Angeles". The month/day/year form is the shoot date; the copyright year is
    only a fallback because stock photos can be ingested years later. */
@@ -97,34 +99,16 @@ function captionText(buffer) {
   return ascii(buffer, 0, Math.min(buffer.length, 320 * 1024));
 }
 
+/* Caption parsing and person matching are in Rust (`portrait.rs`). */
 function yearFromCaption(text) {
-  let match = text.match(new RegExp('(?:' + MONTHS + ')\\s+\\d{1,2},\\s*((?:19|20)\\d{2})', 'i'));
-  if (match) return Number(match[1]);
-  match = text.match(new RegExp('(?:' + MONTHS + ')\\s+\\d{1,2}\\s+((?:19|20)\\d{2})', 'i'));
-  if (match) return Number(match[1]);
-  match = text.match(/\(((?:19|20)\d{2})\)/) || text.match(/\bin\s+((?:19|20)\d{2})\b/i);
-  return match ? Number(match[1]) : 0;
+  return core.yearFromCaption(text);
 }
 
-/* The year alone is not enough: a Getty search for «Halbert Hernandez 2014»
-   can return a photo of two unrelated people shot that same year, and the
-   surname alone also matches a different Hernandez. IPTC captions name the
-   sitter in full, so every distinctive word of the person's name must appear
-   there before the frame is accepted. */
-function fold(text) {
-  return String(text || '')
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .toLowerCase();
-}
-
+/* A Getty search for «Halbert Hernandez 2014» can return a photo of two
+   unrelated people shot that same year, so every distinctive word of the
+   person's name must appear in the caption before the frame is accepted. */
 function captionNamesPerson(text, person) {
-  const words = fold(person).split(/[^\p{L}]+/u).filter((word) => word.length > 1);
-  if (!words.length) return false;
-  const wanted = words.filter((word) => word.length >= 3);
-  const check = wanted.length ? wanted : words;
-  const haystack = fold(text);
-  return check.every((word) => haystack.includes(word));
+  return core.captionNamesPerson(text, person);
 }
 
 /* ------------------------------------------------------------- head crop */
@@ -176,20 +160,9 @@ function picoFace(gray, W, H) {
   return { x: Math.round(col - scale / 2), y: Math.round(row - scale / 2), w: Math.round(scale), h: Math.round(scale) };
 }
 
-function skin(r, g, b) {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  if (r < 70 || g < 30 || b < 15) return false;
-  if (max - min < 12) return false;
-  if (!(r > g && r > b)) return false;
-  if (r - g < 10) return false;
-  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-  return cb >= 72 && cb <= 133 && cr >= 128 && cr <= 180;
-}
-
-/* Find the most face-like skin/edge cluster in the upper half. The edge
-   weight keeps a skin-toned wall from swallowing the face. */
+/* Head detection is `find_head` in `rust/core/src/portrait.rs`. Electron only
+   resizes the frame, feeds pico its grayscale copy, and keeps the resized
+   image for the final crop — the analysis itself arrives from wasm. */
 function findHead(image) {
   const small = image.resize({ width: 320, quality: 'good' });
   const size = small.getSize();
@@ -200,183 +173,18 @@ function findHead(image) {
   for (let i = 0, p = 0; i < W * H; i++, p += 4) {
     gray[i] = 0.299 * bitmap[p + 2] + 0.587 * bitmap[p + 1] + 0.114 * bitmap[p];
   }
-  const detected = picoFace(gray, W, H);
-  if (detected) {
-    return {
-      small,
-      W,
-      H,
-      face: detected,
-      head: detected,
-      density: skinDensity(bitmap, W, H),
-      engine: 'pico'
-    };
-  }
-  const edges = new Float32Array(W * H);
-  for (let y = 1; y < H - 1; y++) {
-    for (let x = 1; x < W - 1; x++) {
-      const i = y * W + x;
-      const gx =
-        -gray[i - W - 1] - 2 * gray[i - 1] - gray[i + W - 1] +
-        gray[i - W + 1] + 2 * gray[i + 1] + gray[i + W + 1];
-      const gy =
-        -gray[i - W - 1] - 2 * gray[i - W] - gray[i - W + 1] +
-        gray[i + W - 1] + 2 * gray[i + W] + gray[i + W + 1];
-      edges[i] = Math.abs(gx) + Math.abs(gy);
-    }
-  }
-  const mask = new Uint8Array(W * H);
-  for (let y = 0; y < Math.floor(H * 0.58); y++) {
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x;
-      const p = i * 4;
-      if (edges[i] < 22) continue;
-      if (!skin(bitmap[p + 2], bitmap[p + 1], bitmap[p])) continue;
-      mask[i] = 1;
-    }
-  }
-  const seen = new Uint8Array(W * H);
-  const stack = new Int32Array(W * H);
-  const comps = [];
-  for (let sy = 0; sy < H; sy++) {
-    for (let sx = 0; sx < W; sx++) {
-      const start = sy * W + sx;
-      if (!mask[start] || seen[start]) continue;
-      let top = 0;
-      stack[top++] = start;
-      seen[start] = 1;
-      let minX = sx;
-      let maxX = sx;
-      let minY = sy;
-      let maxY = sy;
-      let score = 0;
-      while (top) {
-        const p = stack[--top];
-        const px = p % W;
-        const py = (p / W) | 0;
-        score += Math.min(80, edges[p]);
-        minX = Math.min(minX, px);
-        maxX = Math.max(maxX, px);
-        minY = Math.min(minY, py);
-        maxY = Math.max(maxY, py);
-        for (const q of [p - 1, p + 1, p - W, p + W]) {
-          if (q < 0 || q >= W * H) continue;
-          if (Math.abs((q % W) - px) > 1) continue;
-          if (!mask[q] || seen[q]) continue;
-          seen[q] = 1;
-          stack[top++] = q;
-        }
-      }
-      comps.push({
-        x: minX,
-        y: minY,
-        w: maxX - minX + 1,
-        h: maxY - minY + 1,
-        score
-      });
-    }
-  }
-  comps.sort((a, b) => b.score - a.score);
-  const comp = comps.find((c) => {
-    const ratio = c.w / c.h;
-    /* A tiny box glued to the top edge is hair or a forehead sliver, not a
-       face. Without this guard a close-up gets cropped to "half a head". */
-    if (c.y < H * 0.05 && c.h < H * 0.16) return false;
-    return c.w >= W * 0.05 && c.w <= W * 0.65 && c.h >= H * 0.04 &&
-      ratio > 0.35 && ratio < 2.2 && c.y < H * 0.45;
-  });
-  /* The skin cluster is not always just a face: a beige dress or a bare arm
-     can merge with it and turn the box into the whole torso. The head is the
-     narrow band at the very top of that cluster, so measure its width there. */
-  let head = null;
-  if (comp) {
-    /* A box that is not much taller than it is wide is already just the
-       head; a tall box has merged with the chest and needs the top band. */
-    if (comp.h <= comp.w * 1.6) {
-      head = { x: comp.x, y: comp.y, w: comp.w, h: comp.h };
-    } else {
-      const bandH = Math.max(5, Math.round(comp.h * 0.22));
-      let minX = W;
-      let maxX = -1;
-      let touches = 0;
-      for (let y = comp.y; y < Math.min(H, comp.y + bandH); y++) {
-        for (let x = comp.x; x < comp.x + comp.w; x++) {
-          if (!mask[y * W + x]) continue;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          touches++;
-        }
-      }
-      if (touches) {
-        const width = clamp(maxX - minX + 1, W * 0.04, comp.w);
-        head = {
-          x: Math.round((minX + maxX) / 2 - width / 2),
-          y: comp.y,
-          w: width,
-          h: Math.min(comp.h, width * 1.45)
-        };
-      }
-    }
-  }
-  let skinTop = 0;
-  let totalTop = 0;
-  for (let y = 0; y < H * 0.3; y++) {
-    for (let x = 0; x < W; x++, totalTop++) {
-      const p = (y * W + x) * 4;
-      if (skin(bitmap[p + 2], bitmap[p + 1], bitmap[p])) skinTop++;
-    }
-  }
-  return {
-    small,
-    W,
-    H,
-    face: comp || null,
-    head,
-    density: totalTop ? skinTop / totalTop : 0,
-    engine: comp ? 'skin' : 'none'
-  };
+  const analysis = core.findHead(bitmap, W, H, picoFace(gray, W, H));
+  analysis.small = small;
+  return analysis;
 }
 
 function skinDensity(bitmap, W, H) {
-  let skinTop = 0;
-  let totalTop = 0;
-  for (let y = 0; y < H * 0.3; y++) {
-    for (let x = 0; x < W; x++, totalTop++) {
-      const p = (y * W + x) * 4;
-      if (skin(bitmap[p + 2], bitmap[p + 1], bitmap[p])) skinTop++;
-    }
-  }
-  return totalTop ? skinTop / totalTop : 0;
+  return core.skinDensity(bitmap, W, H);
 }
 
+/* `crop_rect` in Rust: a square around the head, face ~62% down the frame. */
 function cropRect(analysis) {
-  const { W, H, head, density } = analysis;
-  const minDim = Math.min(W, H);
-  let side;
-  let cx;
-  let cy;
-  if (head) {
-    cx = head.x + head.w / 2;
-    /* Framing puts the head in the upper part of the square and keeps a
-       little room below the chin for the shoulders. */
-    side = Math.max(head.w * 2.6, head.h * 2.0);
-    const closeUp = head.w >= W * 0.3 || density > 0.5;
-    if (closeUp) side = Math.max(side, minDim * 0.62);
-    /* Zooming into a full-length photo must stay above a head-sized crop. */
-    side = clamp(side, minDim * 0.18, minDim);
-    /* The face centre sits ~62% down the square: hair on top, shoulders
-       under the chin. */
-    cy = head.y + head.h / 2 - side * 0.12;
-  } else {
-    /* No reliable head: a centred top crop is the safest framing. A dense
-       skin top usually means a close-up, which needs less zoom-out. */
-    side = clamp(minDim * (density > 0.18 ? 1 : 0.45), minDim * 0.18, minDim);
-    cx = W / 2;
-    cy = side / 2 + H * 0.04;
-  }
-  const x = clamp(cx - side / 2, 0, W - side);
-  const y = clamp(cy - side / 2, 0, H - side);
-  return { x, y, side };
+  return core.cropRect(analysis);
 }
 
 function portraitFromBuffer(buffer) {
@@ -436,8 +244,7 @@ async function bingCandidates(query, match) {
 }
 
 function yearOfSlug(url) {
-  const match = String(url).match(/(?:^|[^\d])((?:19|20)\d{2})(?:[^\d]|$)/);
-  return match ? Number(match[1]) : 0;
+  return core.yearOfSlug(url);
 }
 
 async function gettyPortrait(name, targetYear) {
@@ -505,9 +312,7 @@ function imdbQuery(query) {
    Title (2014)". Matching that year gives a verified photo even when Getty
    has nothing from that year. */
 function captionYearFromText(text) {
-  const source = String(text || '');
-  const match = source.match(/\(((?:19|20)\d{2})\)/) || source.match(/\bin\s+((?:19|20)\d{2})\b/i);
-  return match ? Number(match[1]) : 0;
+  return core.captionYearFromText(text);
 }
 
 async function imdbPortrait(imdbId, targetYear) {

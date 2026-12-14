@@ -2,6 +2,10 @@
 (function () {
   'use strict';
 
+  /* Shared Rust core (`src/core.js`, built from `rust/core`). */
+  const core = window.nitrateCore;
+  if (!core) throw new Error('core: src/core-wasm.js did not load');
+
   const $ = (id) => document.getElementById(id);
 
   const player = $('player');
@@ -88,12 +92,7 @@
   }
 
   function fmt(seconds) {
-    if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-    const s = Math.floor(seconds % 60);
-    const m = Math.floor((seconds / 60) % 60);
-    const h = Math.floor(seconds / 3600);
-    const mm = h ? String(m).padStart(2, '0') : String(m);
-    return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+    return core.fmtTime(seconds);
   }
 
   function toast(text, ms = 2200) {
@@ -192,45 +191,27 @@
   /* ------------------------------------------------------------- playlist */
 
   function flatten(seasons) {
-    const out = [];
-    (seasons || []).forEach((s) => {
-      (s.episodes || []).forEach((e) => out.push({ season: s.season, episode: e.episode, obj: e }));
-    });
-    out.sort((a, b) => Number(a.season) - Number(b.season) || Number(a.episode) - Number(b.episode));
-    return out;
+    return core.flatten(seasons || []);
   }
 
   function findEpisode(playlist, season, episode) {
-    const list = flatten(playlist.seasons);
-    if (!list.length) return null;
-    if (season == null) return list[0];
-    const exact = list.find((x) => Number(x.season) === Number(season) && Number(x.episode) === Number(episode));
-    if (exact) return exact;
-    const bySeason = list.find((x) => Number(x.season) === Number(season));
-    return bySeason || list[0];
+    const at = (value) => (value == null ? null : Number(value));
+    return core.findEpisode(playlist.seasons || [], at(season), at(episode));
   }
 
   function episodeLabel(item) {
     if (!item) return '';
-    return 'Сезон ' + item.season + ' · Серия ' + (item.obj.episode_label || item.episode);
+    const label = item.obj.episode_label;
+    return core.episodeLabel(item.season, item.episode, label == null ? '' : String(label));
   }
 
   function episodeTitle(item) {
     if (!item) return '';
     const o = item.obj || {};
-    /* "name" is the real episode title ("1. The Crimson Ticket"), while
-       "title" is the generic "Менталист (5 сезон) - 1 серия". Try the name
-       first, strip the numeric prefix, and only then fall back. */
-    const strip = (v) => String(v || '').replace(/^\s*\d+\s*[.)\-–—]\s*/, '').trim();
-    const candidates = [strip(o.name), String(o.title || '').trim()];
-    for (const raw of candidates) {
-      if (!raw) continue;
-      if (/сезон/i.test(raw) && /серия|эпизод/i.test(raw)) continue;
-      if (/^сезон\s+\d+/i.test(raw)) continue;
-      if (/^\d+\s*(сезон|серия|эпизод)/i.test(raw)) continue;
-      return raw;
-    }
-    return '';
+    /* "name" is the real title ("1. The Crimson Ticket"), "title" is the
+       generic "Менталист (5 сезон) - 1 серия"; the Rust core tries them in
+       that order and skips generated labels. */
+    return core.episodeTitle(o.name, o.title);
   }
 
   function episodeWatched(item) {
@@ -406,55 +387,28 @@
      When one host stops answering, switch to the next one before giving up. */
 
   function hostOf(url) {
-    try { return new URL(url, location.href).host; } catch { return ''; }
+    return core.hostOf(url);
   }
 
   function withHost(url, host) {
-    if (!url || !host) return url;
-    try {
-      const u = new URL(url, location.href);
-      if (u.host === host) return url;
-      u.host = host;
-      return u.toString();
-    } catch {
-      return url;
-    }
+    return core.withHost(url, host);
   }
 
   function domainList(pl, url) {
-    const out = [];
-    const add = (value) => {
-      String(value || '').split(',').forEach((raw) => {
-        const host = raw.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-        if (host && !out.includes(host)) out.push(host);
-      });
-    };
-    add(hostOf(url));
-    add(pl && pl.video_domains);
-    add(pl && pl.video_domains_reserve);
-    return out;
+    return core.domainList(pl || {}, url);
   }
 
   function chooseDomain(pl, url) {
-    const hosts = domainList(pl, url);
-    if (hosts.length < 2) return '';
-    const fresh = hosts.filter((h) => !triedDomains.has(h) && !failedHosts.has(h));
-    const pool = fresh.length ? fresh : hosts.filter((h) => !triedDomains.has(h));
-    if (!pool.length) return '';
-    if (preferredDomain && pool.includes(preferredDomain)) return preferredDomain;
-    return pool[0];
+    return core.chooseDomain(domainList(pl, url), [...triedDomains], [...failedHosts], preferredDomain || '');
   }
 
   function streamSource(pl, ep, kind) {
-    const streams = (ep && ep.streams) || pl.streams || {};
-    if (kind === 'dash') return streams.dash_vp9 || streams.dash_av1 || '';
-    return streams.hls || '';
+    return core.streamSource((ep && ep.streams) || (pl && pl.streams) || {}, kind);
   }
 
   function nextDomain(pl, ep, kind) {
     const source = streamSource(pl, ep, kind);
-    const currentHost = hostOf(activeUrl || source);
-    return domainList(pl, source).find((h) => h !== currentHost && !triedDomains.has(h) && !failedHosts.has(h)) || '';
+    return core.nextDomain(domainList(pl, source), hostOf(activeUrl || source), [...triedDomains], [...failedHosts]);
   }
 
   function markDomainFailed(host) {
@@ -842,38 +796,7 @@
   /* Picture modes follow the sets used by TVs and monitors: a neutral base,
      cinema, warm, cool, soft and night. "Мягкий" keeps the curve the app had
      before 0.5.6, so the familiar look is back. */
-  const COLOR_PRESETS = [
-    ['off', 'Выкл', { brightness: 1, contrast: 1, saturation: 1, hue: 0 }],
-    ['cinema', 'Кино', { brightness: 1.04, contrast: 1.12, saturation: 1.08, hue: -4 }],
-    ['warm', 'Тёплый', { brightness: 1.05, contrast: 1.04, saturation: 1.14, hue: 6 }],
-    ['cool', 'Холодный', { brightness: 1.02, contrast: 1.06, saturation: .94, hue: -9 }],
-    ['soft', 'Мягкий', { brightness: 1.05, contrast: .94, saturation: 1.02, hue: 0 }],
-    ['night', 'Ночь', { brightness: .84, contrast: 1.1, saturation: .9, hue: -2 }]
-  ];
-
-  const COLOR_KEYS = [
-    ['brightness', 'Яркость', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
-    ['contrast', 'Контраст', .6, 1.5, .01, (v) => Math.round(v * 100) + '%'],
-    ['saturation', 'Насыщенность', 0, 2, .01, (v) => Math.round(v * 100) + '%'],
-    ['hue', 'Оттенок', -180, 180, 1, (v) => Math.round(v) + '°']
-  ];
-
   const EQ_BANDS = [60, 230, 910, 3600, 14000];
-  const EQ_LABELS = ['60', '230', '910', '3.6k', '14k'];
-  /* Rock, pop, live, classical and club are the published VLC equalizer
-     curves mapped from its ten bands onto the five filters used here.
-     "Мягкий" and "Ночь" are the curves the app already had. */
-  const EQ_PRESETS = [
-    ['off', 'Выкл', [0, 0, 0, 0, 0]],
-    ['soft', 'Мягкий', [2, 1, 0, -1, -2]],
-    ['night', 'Ночь', [3, 2, 0, -3, -5]],
-    ['rock', 'Рок', [8, 0, -6, 5, 11]],
-    ['pop', 'Поп', [-2, 6, 7, 0, -2]],
-    ['classical', 'Классика', [0, 0, 0, -7, -10]],
-    ['live', 'Живой', [-5, 2, 6, 4, 2]],
-    ['club', 'Клуб', [0, 4, 6, 5, 0]]
-  ];
-
   let audioCtx = null;
   let eqSource = null;
   let eqNodes = [];
@@ -891,20 +814,6 @@
     mono: 'Consolas, "Courier New", monospace',
     condensed: '"Arial Narrow", "Segoe UI", sans-serif'
   };
-  const SUB_COLORS = [
-    ['#ffffff', 'Белый'],
-    ['#f4e6c8', 'Тёплый'],
-    ['#ffd76a', 'Жёлтый'],
-    ['#b9f6ca', 'Зелёный'],
-    ['#a7e8ff', 'Голубой']
-  ];
-  const SUB_BG_COLORS = [
-    ['#080a0c', 'Чёрный'],
-    ['#1b1e23', 'Графит'],
-    ['#2e3238', 'Дым'],
-    ['#4a4f57', 'Серый'],
-    ['#ffffff', 'Белый']
-  ];
   const SUB_DEFAULTS = {
     subtitleSize: 22,
     subtitleFont: 'sans',
@@ -1020,20 +929,16 @@
   const SCALE_OFFSET_MIN = SCALE_MIN - 100;
   const SCALE_OFFSET_MAX = SCALE_MAX - 100;
   function clampScale(value) {
-    const n = Number(value);
-    if (!isFinite(n) || n <= 0) return 100;
-    return Math.max(SCALE_MIN, Math.min(SCALE_MAX, Math.round(n)));
+    return core.clampScale(value);
   }
   function scaleOffset(absolute) {
-    return clampScale(absolute) - 100;
+    return core.scaleOffset(absolute);
   }
   function clampOffset(value) {
-    const n = Number(value);
-    if (!isFinite(n)) return 0;
-    return Math.max(SCALE_OFFSET_MIN, Math.min(SCALE_OFFSET_MAX, Math.round(n)));
+    return core.clampOffset(value);
   }
   function fmtOffset(offset) {
-    return (offset > 0 ? '+' : offset < 0 ? '−' : '') + Math.abs(offset) + '%';
+    return core.fmtOffset(offset);
   }
   /* Any non-zero offset is a mode of its own: the chosen fit stays the base,
      but the chips show «Своё» because the picture no longer matches it. */
@@ -1042,11 +947,9 @@
   }
 
   function applyVideoFit() {
-    const fit = String(settings.videoFit || 'contain');
-    video.style.objectFit = fit === 'cover' ? 'cover' : fit === 'fill' ? 'fill' : 'contain';
-    const sx = clampScale(settings.videoScaleX) / 100;
-    const sy = clampScale(settings.videoScaleY) / 100;
-    video.style.transform = sx === 1 && sy === 1 ? '' : 'scale(' + sx + ', ' + sy + ')';
+    const fit = core.videoFit(String(settings.videoFit || 'contain'), settings.videoScaleX, settings.videoScaleY);
+    video.style.objectFit = fit.objectFit;
+    video.style.transform = fit.transform;
   }
 
   /* Dragging a scale slider flips the visible mode to «Своё» at once, without
@@ -1081,75 +984,27 @@
     player.style.setProperty('--ui-a', String(1 - value / 100 * 0.58));
   }
 
+  /* Colour maths is `rust/core/src/color.rs`: one copy for the theme and
+     the subtitle layer. */
   function hexToRgb(hex) {
-    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
-    if (!m) return '8, 10, 12';
-    return parseInt(m[1], 16) + ', ' + parseInt(m[2], 16) + ', ' + parseInt(m[3], 16);
+    return core.rgbTriplet(hex);
   }
 
   function hexToRgba(hex, a) {
-    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
-    if (!m) return 'rgba(255,255,255,' + a + ')';
-    return 'rgba(' + parseInt(m[1].slice(0, 2), 16) + ', ' +
-      parseInt(m[1].slice(2, 4), 16) + ', ' +
-      parseInt(m[1].slice(4, 6), 16) + ', ' + a + ')';
+    return core.rgba(hex, a);
   }
 
   function hexToHsl(hex) {
-    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
-    if (!m) return null;
-    const r = parseInt(m[1], 16) / 255;
-    const g = parseInt(m[2], 16) / 255;
-    const b = parseInt(m[3], 16) / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const l = (max + min) / 2;
-    let h = 0;
-    let sat = 0;
-    if (max !== min) {
-      const d = max - min;
-      sat = l > .5 ? d / (2 - max - min) : d / (max + min);
-      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-      else if (max === g) h = (b - r) / d + 2;
-      else h = (r - g) / d + 4;
-      h /= 6;
-    }
-    return [h * 360, sat * 100, l * 100];
+    return core.hexToHsl(hex);
   }
 
   function hexToHsv(hex) {
-    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
-    if (!m) return { h: 0, s: 0, v: 1 };
-    const r = parseInt(m[1], 16) / 255;
-    const g = parseInt(m[2], 16) / 255;
-    const b = parseInt(m[3], 16) / 255;
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const d = max - min;
-    let h = 0;
-    if (d) {
-      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-      else if (max === g) h = (b - r) / d + 2;
-      else h = (r - g) / d + 4;
-      h *= 60;
-    }
-    return { h, s: max ? d / max : 0, v: max };
+    const [h, s, v] = core.hexToHsv(hex);
+    return { h, s, v };
   }
 
   function hsvToHex(h, s, v) {
-    const c = v * s;
-    const x = c * (1 - Math.abs((h / 60) % 2 - 1));
-    const m = v - c;
-    let r = 0, g = 0, b = 0;
-    if (h < 60) { r = c; g = x; }
-    else if (h < 120) { r = x; g = c; }
-    else if (h < 180) { g = c; b = x; }
-    else if (h < 240) { g = x; b = c; }
-    else if (h < 300) { r = x; b = c; }
-    else { r = c; b = x; }
-    return '#' + [r, g, b].map((n) => {
-      return Math.round((n + m) * 255).toString(16).padStart(2, '0');
-    }).join('');
+    return core.hsvToHex(h, s, v);
   }
 
   let colorPop = null;
@@ -1178,11 +1033,7 @@
         '<input class="cp-hex" maxlength="7" spellcheck="false" aria-label="Цвет в HEX" value="' + esc(initial) + '">' +
         '<button class="cp-done" type="button">Готово</button>' +
       '</div>' +
-      '<div class="cp-swatches">' +
-        SUB_COLORS.map(([hex, label]) =>
-          '<button class="cp-swatch" type="button" data-cp-hex="' + hex + '" title="' + label + '" aria-label="' + label + '" style="background:' + hex + '"></button>'
-        ).join('') +
-      '</div>';
+      '<div class="cp-swatches">' + core.colorPickerSwatches() + '</div>';
     document.body.appendChild(pop);
 
     const rect = anchor.getBoundingClientRect();
@@ -1277,65 +1128,31 @@
   /* Saturation applies to the chosen text colour, not to the whole layer, so
      the background plate and the outline keep their own values. */
   function tintColor(hex, satPct) {
-    if (!satPct || satPct === 100) return hex;
-    const hsl = hexToHsl(hex);
-    if (!hsl) return hex;
-    const s = Math.max(0, Math.min(100, hsl[1] * satPct / 100));
-    return 'hsl(' + hsl[0].toFixed(0) + ', ' + s.toFixed(0) + '%, ' + hsl[2].toFixed(0) + '%)';
+    return core.tint(hex, satPct);
   }
 
   function colorWithAlpha(hex, satPct, alpha) {
-    if (!satPct || satPct === 100) return hexToRgba(hex, alpha);
-    const hsl = hexToHsl(hex);
-    if (!hsl) return hexToRgba(hex, alpha);
-    const s = Math.max(0, Math.min(100, hsl[1] * satPct / 100));
-    return 'hsla(' + hsl[0].toFixed(0) + ', ' + s.toFixed(0) + '%, ' + hsl[2].toFixed(0) + '%, ' + alpha + ')';
+    return core.withAlpha(hex, satPct, alpha);
   }
 
+  /* Every clamp and the legacy `pos` percentage live in `subtitle_style`. */
   function subtitleStyle() {
-    const size = Math.max(12, Math.min(48, numOr(settings.subtitleSize, SUB_DEFAULTS.subtitleSize)));
-    const font = SUB_FONTS[settings.subtitleFont] ? settings.subtitleFont : SUB_DEFAULTS.subtitleFont;
-    const weight = Math.max(400, Math.min(700, Math.round(numOr(settings.subtitleWeight, SUB_DEFAULTS.subtitleWeight) / 100) * 100));
-    const rawColor = String(settings.subtitleColor || '');
-    const rawBgColor = String(settings.subtitleBgColor || '');
-    const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor.toLowerCase() : SUB_DEFAULTS.subtitleColor;
-    const bgColor = /^#[0-9a-f]{6}$/i.test(rawBgColor) ? rawBgColor.toLowerCase() : SUB_DEFAULTS.subtitleBgColor;
-    const bg = Math.max(0, Math.min(100, numOr(settings.subtitleBg, SUB_DEFAULTS.subtitleBg)));
-    const pad = Math.max(0, Math.min(30, numOr(settings.subtitlePad, SUB_DEFAULTS.subtitlePad)));
-    const sat = Math.max(0, Math.min(200, numOr(settings.subtitleSat, SUB_DEFAULTS.subtitleSat)));
-    const outline = Math.max(0, Math.min(100, numOr(settings.subtitleOutline, SUB_DEFAULTS.subtitleOutline)));
-    const pos = ['bottom', 'center', 'top'].includes(settings.subtitlePos) ? settings.subtitlePos : SUB_DEFAULTS.subtitlePos;
-    const legacyPos = pos === 'top' ? 90 : pos === 'center' ? 50 : 8;
-    const posPct = Math.max(0, Math.min(100, numOr(settings.subtitlePosPct, legacyPos)));
-    const line = Math.max(1, Math.min(2, numOr(settings.subtitleLine, SUB_DEFAULTS.subtitleLine)));
-    const width = Math.max(35, Math.min(100, numOr(settings.subtitleWidth, SUB_DEFAULTS.subtitleWidth)));
-    const delay = Math.max(-10, Math.min(10, numOr(settings.subtitleDelay, SUB_DEFAULTS.subtitleDelay)));
-    return { size, font, weight, color, bg, bgColor, pad, sat, outline, pos, posPct, line, width, delay };
+    return core.subtitleStyle(settings || {});
   }
 
   function paintSubtitleBox(el, s, scale) {
-    const bg = s.bg / 100;
-    const outline = s.outline / 100;
-    const color = tintColor(s.color, s.sat);
-    el.style.fontFamily = SUB_FONTS[s.font];
-    el.style.fontSize = Math.round(s.size * (scale || 1)) + 'px';
-    el.style.fontWeight = String(s.weight);
-    el.style.color = color;
-    el.style.lineHeight = String(s.line);
-    el.style.background = bg > 0 ? 'rgba(' + hexToRgb(s.bgColor) + ', ' + bg.toFixed(2) + ')' : 'transparent';
-    el.style.maxWidth = s.width + '%';
+    const paint = core.subtitlePaint(s, scale || 1);
+    el.style.fontFamily = paint.fontFamily;
+    el.style.fontSize = paint.fontSize;
+    el.style.fontWeight = paint.fontWeight;
+    el.style.color = paint.color;
+    el.style.lineHeight = paint.lineHeight;
+    el.style.background = paint.background;
+    el.style.maxWidth = paint.maxWidth;
     el.style.setProperty('--sub-pad', String(s.pad));
-    el.style.textShadow = outline > 0
-      ? '0 1px 2px rgba(0,0,0,' + (0.5 + outline * 0.4).toFixed(2) + '), ' +
-        '0 0 ' + Math.round(2 + outline * 9) + 'px rgba(0,0,0,' + (0.3 + outline * 0.55).toFixed(2) + '), ' +
-        '0 0 1px rgba(0,0,0,' + (0.4 + outline * 0.6).toFixed(2) + ')'
-      : 'none';
-    /* Karaoke words use these two stops: full colour for the sung half and a
-       translucent tint of the SAME colour for the unsung half. Both are real
-       text colours (never background-clip:text), so the chosen hue is exact
-       and the inherited text-shadow outline still works. */
-    el.style.setProperty('--sub-hi', color);
-    el.style.setProperty('--sub-lo', colorWithAlpha(s.color, s.sat, 0.62));
+    el.style.textShadow = paint.textShadow;
+    el.style.setProperty('--sub-hi', paint.hi);
+    el.style.setProperty('--sub-lo', paint.lo);
   }
 
   function applySubtitleStyle() {
@@ -1506,23 +1323,11 @@
   }
 
   function eqPoints(gains) {
-    const w = 280;
-    const mid = 31;
-    const amp = 26;
-    return gains.map((g, i) => {
-      const x = (i / (EQ_BANDS.length - 1)) * w;
-      const y = mid - (g / 12) * amp;
-      return x.toFixed(1) + ',' + y.toFixed(1);
-    }).join(' ');
+    return core.eqPoints(gains);
   }
 
   function eqCurve(gains) {
-    return '<svg class="eq-curve" viewBox="0 0 280 62" preserveAspectRatio="none" aria-hidden="true">' +
-      '<line class="eq-grid" x1="0" y1="15.5" x2="280" y2="15.5"/>' +
-      '<line class="eq-grid" x1="0" y1="46.5" x2="280" y2="46.5"/>' +
-      '<line class="eq-zero" x1="0" y1="31" x2="280" y2="31"/>' +
-      '<polyline class="eq-line" points="' + eqPoints(gains) + '"/>' +
-      '</svg>';
+    return core.eqCurve(gains);
   }
 
   /* --------------------------------------------------------------- panel */
@@ -1535,33 +1340,13 @@
   }
 
   /* Speed is shown as whole numbers and quarters — ¼×, ½×, 1×, 1½×, 3× —
-     so the readout is a concrete value without a decimal point. */
-  const SPEED_MIN = 0.25;
-  const SPEED_MAX = 3;
-  const speedToPct = (v) => {
-    const x = Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
-    return x <= 1
-      ? ((x - SPEED_MIN) / (1 - SPEED_MIN)) * 50
-      : 50 + ((x - 1) / (SPEED_MAX - 1)) * 50;
-  };
-  const pctToSpeed = (p) => {
-    const x = Math.max(0, Math.min(100, p));
-    const raw = x <= 50
-      ? SPEED_MIN + (x / 50) * (1 - SPEED_MIN)
-      : 1 + ((x - 50) / 50) * (SPEED_MAX - 1);
-    return Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(raw * 4) / 4));
-  };
-  const fmtSpeed = (v) => {
-    const speed = Math.max(SPEED_MIN, Math.min(SPEED_MAX, Number(v) || 1));
-    /* Multiplier readout: 1×, 1,25×, 0,5× — no percent, no trailing zeros. */
-    const text = String(Math.round(speed * 100) / 100).replace(/\.?0+$/, '');
-    return text.replace('.', ',') + '×';
-  };
-  const normalizeSpeed = (v) => {
-    const n = Number(v);
-    if (!n || !isFinite(n)) return 1;
-    return Math.max(SPEED_MIN, Math.min(SPEED_MAX, Math.round(n * 4) / 4));
-  };
+     so the readout is a concrete value without a decimal point. Slider and
+     readout maths is `speed_to_pct`/`pct_to_speed`/`fmt_speed` in
+     `player_rules.rs`; the multiplier readout is still "1,25×". */
+  const speedToPct = (v) => core.speedToPct(Number(v) || 0);
+  const pctToSpeed = (p) => core.pctToSpeed(Number(p) || 0);
+  const fmtSpeed = (v) => core.fmtSpeed(v === undefined ? null : Number(v) || 0);
+  const normalizeSpeed = (v) => core.normalizeSpeed(v === undefined ? null : Number(v) || 0);
 
   function openPanel(tab, source) {
     if (!current && !seriesEpisodes.length) return;
@@ -1605,9 +1390,7 @@
     const currentTab = tabs.find((t) => t[0] === panelTab) ? panelTab : 'video';
     panelTab = currentTab;
     panelTitle.textContent = (tabs.find((t) => t[0] === currentTab) || tabs[0])[1];
-    panelTabs.innerHTML = tabs.map(([id, label]) =>
-      '<button class="panel-tab' + (id === currentTab ? ' active' : '') + '" role="tab" aria-selected="' + (id === currentTab) + '" data-tab="' + id + '">' + label + '</button>'
-    ).join('');
+    panelTabs.innerHTML = core.panelTabs({ tabs, current: currentTab });
     panelTabs.querySelectorAll('.panel-tab').forEach((btn) => {
       btn.onclick = () => { panelTab = btn.dataset.tab; panelSource = 'tab'; renderPanel(); };
     });
@@ -1624,79 +1407,22 @@
   }
 
   function renderVideoTab() {
-    const cg = colorGrade();
     const levels = hls && hls.levels
       ? hls.levels.map((l, i) => ({ l, i })).sort((a, b) => (b.l.height || 0) - (a.l.height || 0))
       : [];
-    const autoActive = !hls || hls.autoLevelEnabled;
-    const qualityChips = '<button class="chip' + (autoActive ? ' active' : '') + '" data-q="auto">Авто</button>' +
-      levels.map(({ l, i }) => {
-        const label = l.height ? l.height + 'p' : Math.round(l.bitrate / 1000) + ' kbps';
-        const active = hls && !hls.autoLevelEnabled && hls.currentLevel === i;
-        return '<button class="chip' + (active ? ' active' : '') + '" data-q="' + i + '">' + label + '</button>';
-      }).join('');
-
-    const speed = normalizeSpeed(video.playbackRate || 1);
-
-    const fit = String(settings.videoFit || 'contain');
-    const customScale = hasCustomScale();
-    const FIT_MODES = [
-      ['contain', 'По размеру'],
-      ['cover', 'Убрать полосы'],
-      ['fill', 'Растянуть']
-    ];
-    const fitChips = FIT_MODES.map(([id, label]) =>
-      '<button class="chip' + (!customScale && fit === id ? ' active' : '') + '" data-fit="' + id + '">' + label + '</button>'
-    ).join('') + (customScale ? '<button class="chip active" data-fit="custom">Своё</button>' : '');
-    const offsetX = scaleOffset(settings.videoScaleX);
-    const offsetY = scaleOffset(settings.videoScaleY);
-
-    const presetChips = COLOR_PRESETS.map(([id, label]) =>
-      '<button class="chip' + (cg.preset === id ? ' active' : '') + '" data-color="' + id + '">' + label + '</button>'
-    ).join('') + (cg.preset === 'custom' ? '<button class="chip active" data-color="custom">Свои</button>' : '');
-
-    const sliders = COLOR_KEYS.map(([key, label, min, max, step, fmt]) => {
-      const value = cg[key];
-      return '<div class="panel-slider">' +
-        '<label for="cg-' + key + '">' + label + '</label>' +
-        '<output id="cg-' + key + '-val">' + fmt(value) + '</output>' +
-        '<input id="cg-' + key + '" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + value + '" data-color-key="' + key + '" />' +
-        '</div>';
-    }).join('');
-
-    panelBody.innerHTML =
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Качество</span><em>' + (autoActive ? 'авто' : 'выбрано') + '</em></div>' +
-        '<div class="chips">' + qualityChips + '</div>' +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Скорость</span><em id="speed-val">' + fmtSpeed(speed) + '</em></div>' +
-        '<div class="panel-slider speed-slider">' +
-          '<input id="speed-range" type="range" min="0" max="100" step="1" value="' + speedToPct(speed) + '" aria-label="Скорость воспроизведения" />' +
-          '<div class="speed-marks">' +
-            '<span style="left:0%">0,25×</span><span style="left:50%">1×</span><span style="left:100%">3×</span>' +
-          '</div>' +
-        '</div>' +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Масштаб</span></div>' +
-        '<div class="chips">' + fitChips + '</div>' +
-        '<div class="panel-slider">' +
-          '<label for="scale-x">Ширина</label>' +
-          '<output id="scale-x-val">' + fmtOffset(offsetX) + '</output>' +
-          '<input id="scale-x" type="range" min="' + SCALE_OFFSET_MIN + '" max="' + SCALE_OFFSET_MAX + '" step="1" value="' + offsetX + '" aria-label="Растяжение по ширине" />' +
-        '</div>' +
-        '<div class="panel-slider">' +
-          '<label for="scale-y">Высота</label>' +
-          '<output id="scale-y-val">' + fmtOffset(offsetY) + '</output>' +
-          '<input id="scale-y" type="range" min="' + SCALE_OFFSET_MIN + '" max="' + SCALE_OFFSET_MAX + '" step="1" value="' + offsetY + '" aria-label="Растяжение по высоте" />' +
-        '</div>' +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Цветокоррекция</span><button class="panel-link" data-color-reset>Сбросить</button></div>' +
-        '<div class="chips">' + presetChips + '</div>' +
-        sliders +
-      '</div>';
+    /* Chips, sliders and readouts are markup from `panel.rs`; the handlers
+       below still need `hls`, `video` and the store, so they stay here. */
+    panelBody.innerHTML = core.panelVideoTab({
+      grade: colorGrade(),
+      autoActive: !hls || hls.autoLevelEnabled,
+      currentLevel: hls ? hls.currentLevel : -1,
+      levels: levels.map(({ l, i }) => ({ height: l.height || 0, bitrate: l.bitrate || 0, index: i })),
+      speed: normalizeSpeed(video.playbackRate || 1),
+      fit: String(settings.videoFit || 'contain'),
+      custom: hasCustomScale(),
+      scaleX: settings.videoScaleX,
+      scaleY: settings.videoScaleY
+    });
 
     panelBody.querySelectorAll('[data-q]').forEach((btn) => {
       btn.onclick = () => {
@@ -1779,9 +1505,9 @@
 
     panelBody.querySelectorAll('[data-color]').forEach((btn) => {
       btn.onclick = () => {
-        const preset = COLOR_PRESETS.find((p) => p[0] === btn.dataset.color);
+        const preset = core.colorPreset(btn.dataset.color);
         if (!preset) return;
-        settings.colorGrade = { preset: preset[0], ...preset[2] };
+        settings.colorGrade = preset;
         applyColorGrade();
         if (window.NitrateStore) window.NitrateStore.patchSettings({ colorGrade: settings.colorGrade });
         renderPanel();
@@ -1804,9 +1530,8 @@
         next[key] = value;
         next.preset = 'custom';
         settings.colorGrade = next;
-        const meta = COLOR_KEYS.find((c) => c[0] === key);
         const out = panelBody.querySelector('#cg-' + key + '-val');
-        if (out && meta) out.textContent = meta[5](value);
+        if (out) out.textContent = core.gradeText(key, value);
         panelBody.querySelectorAll('[data-color]').forEach((chip) => chip.classList.remove('active'));
         applyColorGrade();
         persistColorSoon(next);
@@ -1816,41 +1541,14 @@
 
   function renderAudioTab() {
     const tracks = audioTracks();
-    const rows = tracks.length
-      ? tracks.map((track, i) => {
-          const label = audioNames[i] || track.name || track.lang || ('Дорожка ' + (i + 1));
-          const active = !!hls && hls.audioTrack === i;
-          return '<button class="panel-row' + (active ? ' active' : '') + '" data-audio="' + i + '">' +
-            '<span class="row-main"><span>' + esc(label) + '</span>' + (track.lang ? '<small>' + esc(track.lang) + '</small>' : '') + '</span>' +
-            (active ? '<svg class="icon sm"><use href="#i-check"/></svg>' : '') +
-            '</button>';
-        }).join('')
-      : '<div class="panel-hint">В этом потоке одна аудиодорожка.</div>';
-
     const eq = equalizer();
-    const presetChips = EQ_PRESETS.map(([id, label]) =>
-      '<button class="chip' + (eq.preset === id ? ' active' : '') + '" data-eq="' + id + '">' + label + '</button>'
-    ).join('');
-
-    const bands = EQ_BANDS.map((freq, i) =>
-      '<div class="eq-band">' +
-        '<span>' + EQ_LABELS[i] + ' Гц</span>' +
-        '<input type="range" min="-12" max="12" step="1" value="' + eq.gains[i] + '" data-eq-band="' + i + '" aria-label="' + EQ_LABELS[i] + ' Гц" />' +
-        '<output id="eq-val-' + i + '">' + (eq.gains[i] > 0 ? '+' : '') + eq.gains[i] + ' дБ</output>' +
-      '</div>'
-    ).join('');
-
-    panelBody.innerHTML =
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Аудиодорожка</span><em>' + (tracks.length || 1) + '</em></div>' +
-        '<div class="panel-list">' + rows + '</div>' +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Эквалайзер</span><button class="panel-link" data-eq-reset>Сбросить</button></div>' +
-        '<div class="chips">' + presetChips + '</div>' +
-        eqCurve(eq.gains) +
-        '<div class="eq-bands">' + bands + '</div>' +
-      '</div>';
+    panelBody.innerHTML = core.panelAudioTab({
+      tracks: tracks.map((track) => ({ name: track.name || '', lang: track.lang || '' })),
+      names: audioNames,
+      active: hls ? hls.audioTrack : -1,
+      gains: eq.gains,
+      preset: eq.preset
+    });
 
     panelBody.querySelectorAll('[data-audio]').forEach((btn) => {
       btn.onclick = () => {
@@ -1870,9 +1568,9 @@
 
     panelBody.querySelectorAll('[data-eq]').forEach((btn) => {
       btn.onclick = () => {
-        const preset = EQ_PRESETS.find((p) => p[0] === btn.dataset.eq);
+        const preset = core.eqPreset(btn.dataset.eq);
         if (!preset) return;
-        settings.equalizer = { preset: preset[0], gains: preset[2].slice() };
+        settings.equalizer = preset;
         applyEqualizer();
         if (window.NitrateStore) window.NitrateStore.patchSettings({ equalizer: settings.equalizer });
         renderPanel();
@@ -1897,7 +1595,7 @@
         settings.equalizer = next;
         applyEqualizer();
         const out = panelBody.querySelector('#eq-val-' + index);
-        if (out) out.textContent = (value > 0 ? '+' : '') + value + ' дБ';
+        if (out) out.textContent = core.eqText(value);
         const line = panelBody.querySelector('.eq-line');
         if (line) line.setAttribute('points', eqPoints(next.gains));
         panelBody.querySelectorAll('[data-eq]').forEach((chip) => chip.classList.remove('active'));
@@ -1907,95 +1605,16 @@
   }
 
   function renderSubsTab() {
-    const s = subtitleStyle();
-    const dub = currentAudioLabel().toLowerCase().trim();
-    const rows = '<button class="panel-row' + (!activeSubKey ? ' active' : '') + '" data-sub="">' +
-        '<span class="row-main"><span>Выключены</span></span>' +
-        (!activeSubKey ? '<svg class="icon sm"><use href="#i-check"/></svg>' : '') +
-      '</button>' +
-      subtitles.map((sub) => {
-        const active = activeSubKey === sub.url;
-        const forDub = !!dub && String(sub.name || '').toLowerCase().includes(dub);
-        const note = forDub ? 'эта озвучка' : (sub.lang || '');
-        return '<button class="panel-row' + (active ? ' active' : '') + '" data-sub="' + esc(sub.url) + '">' +
-          '<span class="row-main"><span>' + esc(sub.name || 'Субтитры') + '</span>' + (note ? '<small>' + esc(note) + '</small>' : '') + '</span>' +
-          (active ? '<svg class="icon sm"><use href="#i-check"/></svg>' : '') +
-          '</button>';
-      }).join('');
-
-    const section = (title, value, body) =>
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>' + title + '</span>' + (value ? '<em>' + value + '</em>' : '') + '</div>' +
-        body +
-      '</div>';
-    const chips = (attr, list) => '<div class="chips">' + list.map(([value, label, active]) =>
-      '<button class="chip' + (active ? ' active' : '') + '" data-' + attr + '="' + value + '">' + label + '</button>'
-    ).join('') + '</div>';
-    const slider = (label, key, value, min, max, step, fmt) =>
-      '<div class="panel-slider">' +
-        '<label for="sub-' + key + '">' + label + '</label>' +
-        '<output id="sub-' + key + '-val">' + fmt(value) + '</output>' +
-        '<input id="sub-' + key + '" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + value + '" data-subrange="' + key + '">' +
-      '</div>';
-    const SUB_FMT = {
-      subtitleBg: (v) => v + '%',
-      subtitlePad: (v) => v + ' px',
-      subtitleSize: (v) => v + ' px',
-      subtitleSat: (v) => v + '%',
-      subtitleOutline: (v) => v + '%',
-      subtitleWidth: (v) => v + '%',
-      subtitlePosPct: (v) => v + '%',
-      subtitleLine: (v) => Math.round(Number(v) * 100) + '%',
-      subtitleDelay: (v) => (v > 0 ? '+' : '') + Math.round(Number(v) * 1000) + ' мс'
-    };
-    const audioName = currentAudioLabel();
-    const dubMatched = !!dub && subtitles.some((sub) => String(sub.name || '').toLowerCase().includes(dub));
-    const dubHint = !audioName ? '' : (dubMatched
-      ? 'Озвучка: <b>' + esc(audioName) + '</b>. Субтитры этой озвучки выбраны автоматически.'
-      : 'Озвучка: <b>' + esc(audioName) + '</b>. В базе один файл субтитров, снятый с другой озвучки: если текст расходится, поправьте время в «Синхронизации».');
-    const swatches = (attr, list, active) => '<div class="subs-swatches">' + list.map(([hex, label]) =>
-      '<button class="subs-swatch' + (String(active).toLowerCase() === hex ? ' active' : '') +
-        '" data-' + attr + '="' + hex + '" title="' + label + '" aria-label="' + label + '">' +
-        '<i style="background:' + hex + '"></i></button>'
-    ).join('') + '</div>';
-
-    panelBody.innerHTML =
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Дорожка</span><em>' + subtitles.length + '</em></div>' +
-        '<div class="panel-list">' + rows + '</div>' +
-        (subtitles.length ? '' : '<div class="panel-hint" style="margin-top:10px">Для этого видео субтитры не добавлены.</div>') +
-        (audioName
-          ? '<div class="panel-hint" style="margin-top:10px">' + dubHint + '</div>'
-          : '') +
-      '</div>' +
-      section('Синхронизация', '', slider('Сдвиг', 'subtitleDelay', s.delay, -5, 5, 0.1, SUB_FMT.subtitleDelay)) +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Оформление</span><em>предпросмотр</em></div>' +
-        '<div class="subs-preview"><div class="subs-preview-text">Так будут выглядеть субтитры</div></div>' +
-      '</div>' +
-      section('Фон', '', 
-        '<div class="panel-hint" style="margin:0 0 6px">Цвет плашки</div>' +
-        swatches('subbgcolor', SUB_BG_COLORS, s.bgColor) +
-        slider('Прозрачность плашки', 'subtitleBg', s.bg, 0, 100, 1, SUB_FMT.subtitleBg) +
-        slider('Размер плашки', 'subtitlePad', s.pad, 0, 30, 1, SUB_FMT.subtitlePad)) +
-      section('Цвет текста', '', swatches('subcolor', SUB_COLORS, s.color) +
-        '<button class="subs-custom" id="sub-color-trigger" type="button" aria-label="Свой цвет текста">' +
-          '<i class="subs-custom-dot" id="sub-color-dot" style="background:' + s.color + '"></i>' +
-          '<span>Свой цвет</span>' +
-          '<em id="sub-color-hex">' + esc(s.color) + '</em>' +
-        '</button>' +
-        slider('Насыщенность', 'subtitleSat', s.sat, 0, 200, 5, SUB_FMT.subtitleSat)) +
-      section('Размер', '', slider('Кегль', 'subtitleSize', s.size, 12, 48, 1, SUB_FMT.subtitleSize)) +
-      section('Шрифт', '', chips('subfont', [
-        ['sans', 'Системный', s.font === 'sans'], ['serif', 'С засечками', s.font === 'serif'],
-        ['mono', 'Моно', s.font === 'mono'], ['condensed', 'Узкий', s.font === 'condensed']
-      ])) +
-      section('Жирность', '', slider('Вес', 'subtitleWeight', s.weight, 400, 700, 100, (v) => String(v))) +
-      section('Обводка', '', slider('Чёткость', 'subtitleOutline', s.outline, 0, 100, 1, SUB_FMT.subtitleOutline)) +
-      section('Положение', '', slider('Высота', 'subtitlePosPct', s.posPct, 0, 100, 1, SUB_FMT.subtitlePosPct)) +
-      section('Ширина', '', slider('Ширина блока', 'subtitleWidth', s.width, 35, 100, 1, SUB_FMT.subtitleWidth)) +
-      section('Интервал', '', slider('Межстрочный', 'subtitleLine', s.line, 1, 2, 0.05, SUB_FMT.subtitleLine)) +
-      '<div class="panel-section"><button class="panel-link" data-subreset>Сбросить оформление</button></div>';
+    panelBody.innerHTML = core.panelSubsTab({
+      settings: settings || {},
+      subtitles: subtitles.map((sub) => ({
+        url: sub.url || '',
+        name: sub.name || '',
+        lang: sub.lang || ''
+      })),
+      activeKey: activeSubKey,
+      audioName: currentAudioLabel()
+    });
 
     const refresh = () => {
       const top = panelBody.scrollTop;
@@ -2095,81 +1714,15 @@
 
   function renderCastTab() {
     ensureEpisodeCast();
-    const titleCast = (current && Array.isArray(current.cast)) ? current.cast : [];
-    const episodeCast = castState.phase === 'ready' && Array.isArray(castState.items) ? castState.items : null;
-    const isEpisode = !!(episodeCast && episodeCast.length);
-    const cast = isEpisode ? episodeCast : titleCast;
-    const isSeries = seriesEpisodes.length > 0;
-    const counts = !isEpisode && cast.some((a) => (Number(a.episode_count) || 0) > 0);
-    const PAGE = 60;
-    const shown = !isEpisode && castExpanded ? cast.length : Math.min(PAGE, cast.length);
-    const list = cast.slice(0, shown);
-
-    /* «Джон де Ланси» must read as «ДЛ», not «ДД»: lowercase particles are
-       skipped the way IMDb itself abbreviates them. */
-    const initials = (name) => String(name || '?').trim().split(/\s+/)
-      .filter((word) => word && !/^(?:де|да|ди|ла|ле|ван|фон|дер|дель|аль|эль|of|the|de|da|di|la|le|van|von|der|al)$/i.test(word))
-      .slice(0, 2)
-      .map((word) => (word[0] || '')).join('').toUpperCase() || '?';
-
-    const rows = list.map((a) => {
-      const name = a.name || 'Без имени';
-      /* In episode mode the role is the name the character goes by in that
-         very episode, so it is already the current one. */
-      const role = isEpisode ? (a.role || '') : (Array.isArray(a.characters) ? a.characters[0] : '');
-      const alias = isEpisode && a.alias ? ' <em class="panel-cast-alias">' + esc(a.alias) + '</em>' : '';
-      const eps = isEpisode ? 0 : (Number(a.episode_count) || 0);
-      const photo = isEpisode ? (a.photo || '') : (a.avatar_url || a.photo_url || '');
-      /* A clickable card means a real person page exists; without a catalogue
-         id the card must not pretend to be a link. */
-      const personId = a.id ? String(a.id) : '';
-      return '<div class="panel-cast-item' + (personId ? ' is-link' : '') + '"' +
-        (isEpisode && a.key ? ' data-cast-key="' + esc(a.key) + '"' : '') +
-        (personId ? ' data-person="' + esc(personId) + '" role="button" tabindex="0"' : '') + '>' +
-        '<span class="panel-cast-photo">' +
-          '<span class="panel-cast-initials" aria-hidden="true">' + esc(initials(name)) + '</span>' +
-          (photo ? '<img src="' + esc(photo) + '" alt="" loading="lazy" decoding="async" draggable="false">' : '') +
-        '</span>' +
-        '<span class="panel-cast-body">' +
-          '<span class="panel-cast-name">' + esc(name) + '</span>' +
-          (role ? '<span class="panel-cast-role">' + esc(role) + alias + '</span>' : '') +
-        '</span>' +
-        (eps > 1 ? '<span class="panel-cast-eps" title="Серий: ' + eps + '">' + eps + '</span>' : '') +
-        '</div>';
-    }).join('');
-
-    let head;
-    let hint;
-    if (isEpisode) {
-      head = '<span>' + (isSeries ? 'В серии' : 'В фильме') + '</span><em>' +
-        (isSeries && current ? 'S' + current.season + ' · E' + current.episode : cast.length) + '</em>';
-      hint = isSeries
-        ? 'Все, кто указан в титрах этой серии. Роль — как в титрах.'
-        : 'Все, кто указан в титрах фильма. Роль — как в титрах.';
-    } else {
-      head = '<span>В ролях</span><em>' + cast.length + '</em>';
-      if (!cast.length) hint = 'Для этого тайтла состав не указан.';
-      else if (castState.phase === 'loading') hint = 'Собираем состав серии…';
-      else if (castState.phase === 'failed') hint = 'Состав серии недоступен — показан весь сериал.';
-      else if (castState.phase === 'ready') hint = 'Состав серии не найден — показан весь сериал.';
-      else if (isSeries && counts) hint = 'Цифра справа — число серий с этим актёром.';
-      else hint = 'Порядок — как в титрах.';
-    }
-
-    const hidden = cast.length - shown;
-    const more = !isEpisode && cast.length > PAGE
-      ? '<button class="panel-link panel-cast-more" data-cast-more>' +
-          (castExpanded ? 'Свернуть' : 'Показать всех — ещё ' + hidden) +
-        '</button>'
-      : '';
-
-    panelBody.innerHTML =
-      '<div class="panel-section">' +
-        '<div class="panel-section-head">' + head + '</div>' +
-        '<div class="panel-hint">' + hint + '</div>' +
-        (rows ? '<div class="panel-cast">' + rows + '</div>' : '') +
-        more +
-      '</div>';
+    panelBody.innerHTML = core.panelCastTab({
+      titleCast: (current && Array.isArray(current.cast)) ? current.cast : [],
+      episodeCast: castState.phase === 'ready' && Array.isArray(castState.items) ? castState.items : null,
+      phase: castState.phase,
+      isSeries: seriesEpisodes.length > 0,
+      expanded: castExpanded,
+      season: current ? current.season : null,
+      episode: current ? current.episode : null
+    });
 
     const moreBtn = panelBody.querySelector('[data-cast-more]');
     if (moreBtn) moreBtn.onclick = () => {
@@ -2209,47 +1762,19 @@
     const list = seriesEpisodes
       .map((item, i) => ({ item, i }))
       .filter(({ item }) => Number(item.season) === season);
-
-    const rows = list.map(({ item, i }) => {
-      const active = i === currentIndex;
-      const watched = episodeWatched(item);
-      const title = episodeTitle(item);
-      const label = item.obj.episode_label || item.episode;
-      return '<div class="panel-row' + (active ? ' active' : '') + (watched ? ' watched' : '') + '" data-ep="' + i + '" role="button" tabindex="0">' +
-        '<span class="row-main"><span>' + esc(title || 'Серия ' + label) + '</span>' +
-          '<small>Серия ' + esc(label) + (item.obj.duration ? ' · ' + Math.round(item.obj.duration / 60) + ' мин' : '') + '</small>' +
-        '</span>' +
-        '<span class="ep-mark' + (watched ? ' on' : '') + '" data-ep-mark="' + i + '" role="button" tabindex="0" ' +
-          'title="' + (watched ? 'Отметить непросмотренной' : 'Отметить просмотренной') + '" ' +
-          'aria-label="' + (watched ? 'Отметить непросмотренной' : 'Отметить просмотренной') + '">' +
-          '<svg class="icon sm"><use href="#i-check"/></svg>' +
-        '</span>' +
-        '</div>';
-    }).join('');
-
-    const seasonChips = '<div class="chips">' + seasons.map((n) =>
-      '<button class="chip' + (n === season ? ' active' : '') + '" data-season="' + n + '">' +
-        (seasons.length > 1 ? 'Сезон ' + n : 'Все серии') +
-      '</button>'
-    ).join('') + '</div>';
-
-    panelBody.innerHTML =
-      (seasons.length > 1
-        ? '<div class="panel-section">' +
-            '<div class="panel-section-head"><span>Сезоны</span><em>' + seasons.length + '</em></div>' +
-            seasonChips +
-          '</div>'
-        : '') +
-      '<div class="panel-section">' +
-        '<div class="panel-section-head"><span>Серии</span><em>' + list.length + '</em></div>' +
-        '<div class="panel-list">' + rows + '</div>' +
-      '</div>' +
-      '<div class="panel-section">' +
-        '<button class="panel-toggle" data-autonext>' +
-          '<span>Следующая серия автоматически</span>' +
-          '<span class="switch' + (settings.autoNext !== false ? ' on' : '') + '"></span>' +
-        '</button>' +
-      '</div>';
+    panelBody.innerHTML = core.panelEpisodesTab({
+      seasons,
+      season,
+      rows: list.map(({ item, i }) => ({
+        index: i,
+        active: i === currentIndex,
+        watched: episodeWatched(item),
+        title: episodeTitle(item),
+        label: item.obj.episode_label || item.episode,
+        duration: Number(item.obj.duration) || 0
+      })),
+      autoNext: settings.autoNext !== false
+    });
 
     panelBody.querySelectorAll('[data-season]').forEach((btn) => {
       btn.onclick = () => { episodeSeason = Number(btn.dataset.season); renderEpisodesTab(); };

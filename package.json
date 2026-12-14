@@ -1,17 +1,18 @@
 {
   "name": "nitrate-desktop",
   "productName": "Nitrate",
-  "version": "0.5.28",
+  "version": "0.5.29",
   "description": "Nitrate для Windows",
   "main": "main.js",
   "author": "Nitrate Desktop",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
-    "start": "electron .",
-    "dist": "electron-builder --win --x64",
-    "pack": "electron-builder --win --x64 --dir",
-    "test": "node tests/smoke.mjs"
+    "build:core": "node tools/build-core.mjs",
+    "start": "npm run build:core && electron .",
+    "dist": "npm run build:core && electron-builder --win --x64",
+    "pack": "npm run build:core && electron-builder --win --x64 --dir",
+    "test": "npm run build:core && node tests/smoke.mjs"
   },
   "devDependencies": {
     "electron": "^33.2.0",

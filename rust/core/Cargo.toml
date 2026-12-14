@@ -1,0 +1,27 @@
+[package]
+name = "nitrate-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "Pure, DOM-free logic ported from the Nitrate renderer"
+license = "MIT"
+
+[lib]
+name = "nitrate_core"
+path = "src/lib.rs"
+# `cdylib` is the wasm module the renderer loads; `rlib` keeps the crate usable
+# from the native Tauri host and from `cargo test`.
+crate-type = ["cdylib", "rlib"]
+
+# Deliberately minimal: this crate must build for wasm32-unknown-unknown too, so
+# no tokio, no reqwest, no filesystem, no threads.
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# A panic in the webview would take the whole UI down with it; the code is
+# written to never panic on user data.
+panic = "abort"
