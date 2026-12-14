@@ -2879,6 +2879,10 @@
       }
     }
     rateProjectCards(result.items);
+    /* The «Лучшее» shelf is injected after `setView` already wired the rows,
+       so its horizontal scroller would stay without arrows (the page just
+       scrolled vertically under the wheel). Wire it like every other shelf. */
+    enhanceRows();
     enhanceBits();
   }
 
