@@ -1544,6 +1544,13 @@
     return `<img class="${cls || ''}" loading="lazy" src="${esc(url)}" alt="${esc(alt || '')}" draggable="false">`;
   }
 
+  /* «Джон де Ланси» reads as «ДЛ», not «ДД». */
+  function personInitials(name) {
+    const words = String(name || '').trim().split(/\s+/)
+      .filter((w) => w && !/^(?:де|да|ди|ла|ле|ван|фон|дер|дель|аль|эль|of|the|de|da|di|la|le|van|von|der|al)$/i.test(w));
+    return words.slice(0, 2).map((w) => w[0] || '').join('').toUpperCase() || '?';
+  }
+
   function typeWord(item) {
     const t = Number(item && item.type);
     if (t === 2) return 'мультфильм';
@@ -2190,9 +2197,14 @@
             ${seasonsHtml}
             ${actors.length ? `<section style="margin-top:30px"><div class="section-head"><div class="section-title">В ролях</div></div><div class="cast-row">${actors.slice(0, 40).map((a) => `
               <div class="cast-card" role="button" tabindex="0" data-action="person" data-id="${esc(a.id)}">
-                ${posterImg(a.avatar_url || a.photo_url, a.name, 'cast-photo')}
-                <div class="cast-name">${esc(a.name)}</div>
-                ${a.characters && a.characters[0] ? `<div class="cast-role">${esc(a.characters[0])}</div>` : ''}
+                <div class="cast-photo-wrap">
+                  <span class="cast-initials" aria-hidden="true">${esc(personInitials(a.name))}</span>
+                  ${posterImg(a.avatar_url || a.photo_url, a.name, 'cast-photo')}
+                </div>
+                <div class="cast-body">
+                  <div class="cast-name">${esc(a.name)}</div>
+                  ${a.characters && a.characters[0] ? `<div class="cast-role">${esc(a.characters[0])}</div>` : ''}
+                </div>
               </div>`).join('')}</div></section>` : ''}
             <section id="parts-block" style="margin-top:26px"></section>
           </div>

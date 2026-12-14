@@ -1024,22 +1024,89 @@ body.is-fullscreen .tb-drag { -webkit-app-region: drag; }
 .kv-key { color: var(--text-3); min-width: 88px; flex: 0 0 88px; }
 .kv-val { color: var(--text-2); line-height: 1.45; }
 
-.cast-row { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 8px; }
-.cast-card { flex: 0 0 auto; width: 104px; text-align: center; }
-.cast-photo {
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  object-fit: cover;
-  /* Portraits are 2:3; aligning the crop to the top keeps the face centred
-     in the circle instead of showing the chest. */
-  object-position: 50% 5%;
-  background: var(--surface-2);
-  margin: 0 auto 8px;
-  display: block;
+.cast-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 12px;
 }
-.cast-name { font-size: 12px; line-height: 1.35; color: var(--text); }
-.cast-role { font-size: 11px; color: var(--text-3); margin-top: 2px; }
+/* The same portrait-card language as the player's cast tab: the headshot owns
+   the card, the caption sits under it. */
+.cast-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: transform .16s var(--ease), border-color .16s var(--ease);
+}
+.cast-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--line-2);
+}
+.cast-photo-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.cast-photo {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* Portraits are 2:3; this crop keeps the face in frame. */
+  object-position: 50% 18%;
+  /* Transparent until the file paints, so the initials underneath show. */
+  background: transparent;
+  transition: transform .4s var(--ease);
+}
+.cast-card:hover .cast-photo { transform: scale(1.05); }
+/* A missing portrait becomes large initials on a quiet gradient, never an
+   empty box. */
+.cast-initials {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--text-3);
+  opacity: .8;
+  background:
+    radial-gradient(120% 85% at 50% 0%, rgba(255, 255, 255, .07), transparent 72%),
+    var(--surface-2);
+}
+.cast-photo-wrap .img-ph {
+  background-color: transparent;
+  background-image: none;
+}
+.cast-body { padding: 8px 9px 9px; }
+.cast-name {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cast-role {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-3);
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 
 .episodes-block { margin-top: 32px; }
 .season-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }

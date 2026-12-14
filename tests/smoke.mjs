@@ -1145,6 +1145,53 @@ await check('подборка «Шедевр» собирается из кат�
   return `${r.total} карточек, разделы ${r.sections.map((s) => s.title + ' ' + s.count).join(' / ')}`;
 });
 
+await check('В ролях на странице фильма — те же карточки, что в плеере', async () => {
+  const r = await ev(`(async () => {
+    if (window.LiftPlayer && window.LiftPlayer.isOpen()) {
+      window.LiftPlayer.close();
+      await new Promise((res) => setTimeout(res, 600));
+    }
+    location.hash = '#/title/454';
+    for (let i = 0; i < 80 && !document.querySelector('.cast-row .cast-card'); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    const cards = [...document.querySelectorAll('.cast-row .cast-card')];
+    if (!cards.length) return { error: 'нет карточек «В ролях»' };
+    const first = cards[0];
+    const wrap = first.querySelector('.cast-photo-wrap');
+    const wr = wrap ? wrap.getBoundingClientRect() : { width: 0, height: 0 };
+    const id = first.dataset.id;
+    const radius = getComputedStyle(first).borderRadius;
+    const ratio = wr.width ? wr.height / wr.width : 0;
+    const initials = !!first.querySelector('.cast-initials');
+    const hasRole = !!first.querySelector('.cast-role');
+    first.click();
+    await new Promise((res) => setTimeout(res, 500));
+    const hash = location.hash;
+    location.hash = '#/home';
+    await new Promise((res) => setTimeout(res, 250));
+    return {
+      error: null,
+      total: cards.length,
+      linked: cards.filter((c) => c.dataset.action === 'person' && /^\\d+$/.test(c.dataset.id || '')).length,
+      initials,
+      ratio,
+      radius,
+      hasRole,
+      id,
+      hash
+    };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.total >= 6, 'карточек «В ролях»: ' + r.total);
+  assert(r.linked === r.total, `со ссылкой ${r.linked} из ${r.total}`);
+  assert(r.ratio > 1.25 && r.ratio < 1.45, 'портрет не 3:4, отношение ' + r.ratio.toFixed(2));
+  assert(/^12px/.test(r.radius), 'радиус карточки: ' + r.radius);
+  assert(r.hasRole, 'у карточки нет роли');
+  assert(r.hash === '#/person/' + r.id, 'карточка ведёт в ' + r.hash);
+  return `${r.total} карточек, портрет 3:4, → ${r.hash}`;
+});
+
 await check('нет ошибок в консоли', async () => {
   const errs = await ev(`JSON.stringify(window.__smokeErrors || [])`);
   const list = JSON.parse(errs);
