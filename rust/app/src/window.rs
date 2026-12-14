@@ -60,8 +60,8 @@ pub struct Shell {
 /* ---------------------------------------------------------------- install */
 
 pub fn install(app: AppHandle) -> tauri::Result<()> {
-    let hidden = std::env::var("SEANS_WINDOW").as_deref() == Ok("hidden");
-    let ghost = std::env::var("SEANS_WINDOW").as_deref() == Ok("ghost");
+    let hidden = std::env::var("NITRATE_WINDOW").as_deref() == Ok("hidden");
+    let ghost = std::env::var("NITRATE_WINDOW").as_deref() == Ok("ghost");
 
     let saved = read_json(&data_dir().join("window-state.json"));
     let fitted = saved
@@ -90,6 +90,34 @@ pub fn install(app: AppHandle) -> tauri::Result<()> {
     if let Some((x, y)) = fitted.position {
         builder = builder.position(x as f64, y as f64);
     }
+
+    /* Show / restore only once the frontend has painted, so the window never
+       flashes a white frame; `on_page_load` belongs to the builder in Tauri 2. */
+    let page_app = app.clone();
+    let restore = fitted;
+    builder = builder.on_page_load(move |window, payload| {
+        if payload.event() != tauri::webview::PageLoadEvent::Finished {
+            return;
+        }
+        if !hidden {
+            if ghost {
+                let _ = window.set_skip_taskbar(true);
+                crate::win32::set_opacity(&window, 0.0);
+                let _ = window.show();
+            } else {
+                if restore.fullscreen {
+                    let _ = window.set_fullscreen(true);
+                } else if restore.maximized {
+                    let _ = window.maximize();
+                }
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        if let Some(shell) = page_app.try_state::<Shell>() {
+            shell.emit_state();
+        }
+    });
 
     let win = builder.build()?;
 
@@ -148,32 +176,6 @@ pub fn install(app: AppHandle) -> tauri::Result<()> {
             }
             WindowEvent::ScaleFactorChanged { .. } => shell.schedule_state(),
             _ => {}
-        }
-    });
-
-    let page = app.clone();
-    let restore = fitted;
-    win.on_page_load(move |window, payload| {
-        if payload.event() != tauri::webview::PageLoadEvent::Finished {
-            return;
-        }
-        if !hidden {
-            if ghost {
-                let _ = window.set_skip_taskbar(true);
-                crate::win32::set_opacity(&window, 0.0);
-                let _ = window.show();
-            } else {
-                if restore.fullscreen {
-                    let _ = window.set_fullscreen(true);
-                } else if restore.maximized {
-                    let _ = window.maximize();
-                }
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }
-        if let Some(shell) = page.try_state::<Shell>() {
-            shell.emit_state();
         }
     });
 
@@ -284,6 +286,15 @@ impl Shell {
             "fullscreen": win.is_fullscreen().unwrap_or(false)
         });
         write_json_compact(&data_dir().join("window-state.json"), &data);
+    }
+
+    /// The renderer flushed what it had; let the close through for real.
+    pub fn confirm_close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        self.save_now();
+        if let Some(win) = self.window() {
+            let _ = win.close();
+        }
     }
 
     fn save_pip_prefs(&self) {
@@ -586,6 +597,7 @@ fn clamp_opacity(value: f64) -> f64 {
     (clamped * 100.0).round() / 100.0
 }
 
+#[derive(Clone, Copy, Debug)]
 struct Fitted {
     rect: Rect,
     position: Option<(i32, i32)>,

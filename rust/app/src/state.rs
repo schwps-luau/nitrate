@@ -1,6 +1,6 @@
 //! On-disk state, kept byte-compatible with the Electron build.
 //!
-//! Location: `%APPDATA%\Nitrate` (`SEANS_USER_DATA` overrides it for tests).
+//! Location: `%APPDATA%\Nitrate` (`NITRATE_USER_DATA` overrides it for tests).
 //! Files: `state.json`, plus later `window-state.json` / `pip-state.json`.
 //! Writes are atomic (`*.tmp` + rename) and pretty-printed with two spaces,
 //! exactly like `JSON.stringify(value, null, 2)` in `main.js`.
@@ -71,7 +71,7 @@ impl Store {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = env::var_os("SEANS_USER_DATA") {
+    if let Some(dir) = env::var_os("NITRATE_USER_DATA") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }

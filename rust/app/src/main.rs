@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod cast;
 mod state;
 mod win32;
 mod window;
@@ -11,12 +12,14 @@ use serde_json::{json, Value};
 use tauri::Manager;
 
 use api::Api;
+use cast::Cast;
 use state::Store;
 
 /// Shared state behind every command.
 pub struct App {
     store: Arc<Store>,
     api: Arc<Api>,
+    cast: Arc<Cast>,
 }
 
 #[tauri::command]
@@ -62,6 +65,14 @@ async fn official_request(app: tauri::State<'_, App>, payload: Value) -> Result<
 async fn json_get(app: tauri::State<'_, App>, payload: Value) -> Result<Value, ()> {
     let api = app.api.clone();
     Ok(api.json_get(payload).await)
+}
+
+/// Per-episode billing block: title search, episode list, credits, names.
+/// The renderer keeps the catalogue matching; this owns the slow chain.
+#[tauri::command]
+async fn cast_episode(app: tauri::State<'_, App>, payload: Value) -> Result<Value, ()> {
+    let cast = app.cast.clone();
+    Ok(cast.resolve(payload).await)
 }
 
 #[tauri::command]
@@ -187,6 +198,7 @@ fn main() {
         .manage(App {
             store: Arc::new(Store::load()),
             api: Arc::new(Api::new()),
+            cast: Arc::new(Cast::new()),
         })
         .setup(|app| {
             window::install(app.handle().clone())?;
@@ -201,6 +213,7 @@ fn main() {
             api_set_base,
             official_request,
             json_get,
+            cast_episode,
             stream_probe,
             open_external,
             app_info,

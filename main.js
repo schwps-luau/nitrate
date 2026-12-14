@@ -22,9 +22,9 @@ app.setName('Nitrate');
 if (process.platform === 'win32') app.setAppUserModelId('io.nitrate.desktop');
 
 /* Developer escape hatches: keep automated runs away from real user data. */
-if (process.env.SEANS_USER_DATA) app.setPath('userData', process.env.SEANS_USER_DATA);
-const HIDDEN_WINDOW = process.env.SEANS_WINDOW === 'hidden';
-const GHOST_WINDOW = process.env.SEANS_WINDOW === 'ghost';
+if (process.env.NITRATE_USER_DATA) app.setPath('userData', process.env.NITRATE_USER_DATA);
+const HIDDEN_WINDOW = process.env.NITRATE_WINDOW === 'hidden';
+const GHOST_WINDOW = process.env.NITRATE_WINDOW === 'ghost';
 
 let baseUrl = null;
 let baseCheckedAt = 0;

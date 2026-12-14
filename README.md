@@ -19,8 +19,8 @@ npm run dist
 
 Результат в `dist/`:
 
-- `Nitrate Setup 0.5.27.exe` — установщик (NSIS);
-- `Nitrate 0.5.27.exe` — portable-версия;
+- `Nitrate Setup 0.5.28.exe` — установщик (NSIS);
+- `Nitrate 0.5.28.exe` — portable-версия;
 - `win-unpacked/Nitrate.exe` — распакованная сборка.
 
 ### Если сборка падает на `winCodeSign`
@@ -46,7 +46,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 в именах файлов, поэтому перед загрузкой сборки копируются с дефисами.
 
 ```powershell
-$v = '0.5.27'
+$v = '0.5.28'
 Copy-Item "dist/Nitrate Setup $v.exe" "dist/Nitrate-Setup-$v.exe"
 Copy-Item "dist/Nitrate $v.exe" "dist/Nitrate-$v.exe"
 gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `
@@ -152,17 +152,17 @@ npm test
 Служебные переменные окружения помогают запускать вторую копию, не трогая данные пользователя:
 
 ```powershell
-$env:SEANS_USER_DATA = "$env:TEMP\nitrate-dev"; $env:SEANS_WINDOW = 'ghost'
+$env:NITRATE_USER_DATA = "$env:TEMP\nitrate-dev"; $env:NITRATE_WINDOW = 'ghost'
 .\node_modules\electron\dist\electron.exe . --remote-debugging-port=9224
 ```
 
-`SEANS_WINDOW=hidden` не показывает окно, `ghost` показывает его с нулевой прозрачностью (удобно для скриншотов)
+`NITRATE_WINDOW=hidden` не показывает окно, `ghost` показывает его с нулевой прозрачностью (удобно для скриншотов)
 и убирает из панели задач, чтобы тестовая копия не путалась с рабочим окном.
 
 ## Структура
 
 - `main.js` — окно, IPC, прокси API и медиа, локальное состояние, миграция;
-- `preload.js` — мост `window.lift`;
+- `preload.js` — мост `window.nitrate`;
 - `src/index.html` — разметка, SVG-спрайт Lucide, кастомный заголовок окна;
 - `src/styles.css` — токены и стили;
 - `src/app.js` — роутер, экраны, полки-карусели, аккаунт и синхронизация;

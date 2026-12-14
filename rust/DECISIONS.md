@@ -10,7 +10,7 @@ user wants the Electron dependency gone, not a different-looking app.
 Decision: the entry point and all native work move to a Tauri v2 Rust crate in
 `rust/app`; `src/` remains the frontend, loaded as a static `frontendDist`.
 Electron APIs used by the UI are re-implemented as Tauri commands behind the
-same `window.lift` object.
+same `window.nitrate` object.
 
 Consequences: UI code keeps working unchanged; `main.js`, `preload.js` and
 `portrait.js` are ported to Rust; a small `src/bridge.js` is added and is inert

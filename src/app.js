@@ -262,7 +262,7 @@
 
   function saveState() {
     mirrorAccount();
-    window.lift.store.set(state).catch(() => {});
+    window.nitrate.store.set(state).catch(() => {});
   }
 
   function mirrorAccount() {
@@ -282,7 +282,7 @@
     state.settings = { ...settings(), ...patch };
     saveState();
     if (!options || !options.keepView) invalidateViews((key) => key.startsWith('#/settings'));
-    if (window.LiftPlayer) window.LiftPlayer.setSettings(settings());
+    if (window.NitratePlayer) window.NitratePlayer.setSettings(settings());
     applyTheme();
     applyNav();
     if ('profileName' in patch || 'avatar' in patch) renderAccountChip();
@@ -440,7 +440,7 @@
       invalidateViews((key) => key.startsWith('#/home') || key.startsWith('#/library'));
     }
   };
-  window.LiftStore = Store;
+  window.NitrateStore = Store;
 
   /* --------------------------------------------------------------- account */
 
@@ -706,10 +706,10 @@
   }
 
   async function officialRequest(path, options = {}) {
-    if (!window.lift || typeof window.lift.official !== 'function') {
+    if (!window.nitrate || typeof window.nitrate.official !== 'function') {
       throw new Error('Мост к серверу Lift недоступен');
     }
-    const res = await window.lift.official(path, {
+    const res = await window.nitrate.official(path, {
       method: options.method || 'GET',
       body: options.body ?? null,
       token: options.token !== undefined ? options.token : officialToken()
@@ -1264,7 +1264,7 @@
   }
 
   async function api(path, options) {
-    const res = await window.lift.api(path, options);
+    const res = await window.nitrate.api(path, options);
     if (!res || !res.ok) throw new ApiError(res || { status: 0 });
     return res.data;
   }
@@ -2127,14 +2127,14 @@
     /* Resolve the IMDb graph, the episode list and the billing block of the
        episode the Play button will open, while the user is still reading the
        page. The player's cast tab is then already full when it opens. */
-    if (window.LiftCast) {
+    if (window.NitrateCast) {
       const warmTarget = isSeries
         ? {
             season: saved && saved.season ? saved.season : playlist.seasons[0].season,
             episode: saved && saved.season ? saved.episode : (playlist.seasons[0].episodes[0] || {}).episode
           }
         : {};
-      window.LiftCast.warm({ id: info.id, title: info.name, originName: info.origin_name, year: info.year, isSeries, ...warmTarget });
+      window.NitrateCast.warm({ id: info.id, title: info.name, originName: info.origin_name, year: info.year, isSeries, ...warmTarget });
     }
     /* Warm the media host while the user is still reading the page, so the
        click on Play does not pay DNS + TLS before the first segment. */
@@ -2769,11 +2769,38 @@
     return (id) => castCache.names[id] || null;
   }
 
-  async function episodeCastFor(meta, opts) {
+  /* The Rust shell resolves the whole IMDb graph in one command: it searches
+     both title variants at once and keeps a disk cache, so the cast tab opens
+     without the renderer waiting on four round trips in a row. Electron has no
+     such command and keeps the JS chain, so both shells build the same list. */
+  async function castGraph(meta, opts) {
     const isSeries = !!opts.isSeries;
     const season = Number(opts.season) || 0;
     const episode = Number(opts.episode) || 0;
-    const actors = Array.isArray(opts.actors) ? opts.actors : [];
+    const bridge = window.nitrate;
+    if (bridge && typeof bridge.castEpisode === 'function') {
+      try {
+        const res = await bridge.castEpisode({
+          id: meta.id,
+          title: meta.title,
+          originName: meta.originName,
+          year: Number(meta.year) || 0,
+          isSeries,
+          season,
+          episode
+        });
+        if (res && Array.isArray(res.credits) && res.credits.length) {
+          const names = res.names || {};
+          return {
+            credits: res.credits,
+            year: Number(res.year) || Number(meta.year) || 0,
+            nameFor: (id) => names[id] || null
+          };
+        }
+      } catch {
+        /* an older shell without the command falls back to the JS chain */
+      }
+    }
 
     const imdb = await imdbTitleFor(meta, isSeries);
     if (!imdb) return null;
@@ -2793,6 +2820,18 @@
     if (!credits.length) return null;
 
     const nameFor = await imdbNames(credits.map((c) => c.imdb));
+    return { credits, year, nameFor };
+  }
+
+  async function episodeCastFor(meta, opts) {
+    const actors = Array.isArray(opts.actors) ? opts.actors : [];
+
+    const graph = await castGraph(meta, opts);
+    if (!graph) return null;
+    const credits = graph.credits;
+    const nameFor = graph.nameFor;
+    const year = graph.year;
+
     const byRu = new Map();
     const byEn = new Map();
     const byChar = new Map();
@@ -2892,7 +2931,7 @@
     item.photoSource = source || '';
     item.photoYear = Number(year) || 0;
     try {
-      window.dispatchEvent(new CustomEvent('lift:cast-photo', {
+      window.dispatchEvent(new CustomEvent('nitrate:cast-photo', {
         detail: { key: item.key, photo: item.photo }
       }));
     } catch {
@@ -2915,14 +2954,14 @@
     }
     const rest = items.filter((it) =>
       !it.photo && (it.imdbId || it.en) && Number(it.year) > 0);
-    if (!rest.length || !window.lift || typeof window.lift.portrait !== 'function') return;
+    if (!rest.length || !window.nitrate || typeof window.nitrate.portrait !== 'function') return;
     let cursor = 0;
     const worker = async () => {
       while (cursor < rest.length) {
         const item = rest[cursor++];
         let out = null;
         try {
-          out = await window.lift.portrait({
+          out = await window.nitrate.portrait({
             name: item.name,
             en: item.en || item.name,
             imdbId: item.imdbId,
@@ -2938,7 +2977,7 @@
     for (let i = 0; i < lanes; i++) worker();
   }
 
-  window.LiftCast = {
+  window.NitrateCast = {
     episodeCast(opts) {
       const meta = { id: opts.id, title: opts.title, originName: opts.originName, year: opts.year };
       return episodeCastFor(meta, opts).catch(() => null);
@@ -3219,7 +3258,7 @@
     /* The active server is resolved in the main process and may probe several
        hosts on a cold start. Showing the page first and filling that one line
        in afterwards keeps Settings from hanging on the network. */
-    const info = await window.lift.info().catch(() => ({}));
+    const info = await window.nitrate.info().catch(() => ({}));
     const acc = currentAccount();
     const official = officialSession();
     const flash = settingsFlash;
@@ -3398,7 +3437,7 @@
         </div>
       </div>`);
 
-    window.lift.base().then((value) => {
+    window.nitrate.base().then((value) => {
       if (token !== routeToken) return;
       const el = document.getElementById('set-base-active');
       if (el) el.textContent = value || 'авто';
@@ -3409,7 +3448,7 @@
       patchSettings({ apiBase: value });
       const status = document.getElementById('base-status');
       status.textContent = 'Проверяем сервер…';
-      const res = await window.lift.setBase(value);
+      const res = await window.nitrate.setBase(value);
       status.textContent = res && res.ok
         ? 'Сохранено. Активный сервер: ' + res.base
         : 'Сохранено, но сервер не отвечает: ' + ((res && res.base) || value || 'авто');
@@ -3417,7 +3456,7 @@
     document.getElementById('set-base-test').onclick = async () => {
       const status = document.getElementById('base-status');
       status.textContent = 'Проверяем…';
-      const res = await window.lift.api('/genre', { base: baseInput.value.trim() || undefined });
+      const res = await window.nitrate.api('/genre', { base: baseInput.value.trim() || undefined });
       status.textContent = res && res.ok ? 'Сервер доступен: ' + res.base : 'Сервер недоступен (' + (res && res.status) + ')';
     };
 
@@ -3720,7 +3759,7 @@
   }
 
   function openPlayer(opts) {
-    if (window.LiftPlayer) window.LiftPlayer.open(opts);
+    if (window.NitratePlayer) window.NitratePlayer.open(opts);
   }
 
   async function playById(id) {
@@ -3968,12 +4007,12 @@
          films whose *name* contains the actor's name. Land on the actor instead. */
       location.hash = '#/search?q=' + encodeURIComponent(el.dataset.name) + '&mode=actors';
     } else if (action === 'trailer') {
-      window.lift.openExternal(el.dataset.href);
+      window.nitrate.openExternal(el.dataset.href);
     }
   });
 
   document.addEventListener('keydown', (e) => {
-    if (window.LiftPlayer && window.LiftPlayer.isOpen()) return;
+    if (window.NitratePlayer && window.NitratePlayer.isOpen()) return;
     if (e.target && e.target.closest && e.target.closest('.dd')) return;
     const tag = (e.target && e.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
@@ -4176,13 +4215,13 @@
   /* ----------------------------------------------------------- window chrome */
 
   const winMax = document.getElementById('win-max');
-  if (window.lift && window.lift.win) {
+  if (window.nitrate && window.nitrate.win) {
     const winMin = document.getElementById('win-min');
     const winClose = document.getElementById('win-close');
-    if (winMin) winMin.addEventListener('click', () => window.lift.win.minimize());
-    if (winMax) winMax.addEventListener('click', () => window.lift.win.toggleMaximize());
-    if (winClose) winClose.addEventListener('click', () => window.lift.win.close());
-    window.lift.win.onState((s) => {
+    if (winMin) winMin.addEventListener('click', () => window.nitrate.win.minimize());
+    if (winMax) winMax.addEventListener('click', () => window.nitrate.win.toggleMaximize());
+    if (winClose) winClose.addEventListener('click', () => window.nitrate.win.close());
+    window.nitrate.win.onState((s) => {
       document.body.classList.toggle('is-fullscreen', !!(s && s.fullscreen));
       if (!winMax) return;
       const use = winMax.querySelector('use');
@@ -4192,10 +4231,10 @@
     });
   }
 
-  if (window.LiftPlayer) {
-    window.LiftPlayer.onUpdate = () => {
+  if (window.NitratePlayer) {
+    window.NitratePlayer.onUpdate = () => {
       syncBgFx();
-      if (window.LiftPlayer.isOpen && window.LiftPlayer.isOpen()) return;
+      if (window.NitratePlayer.isOpen && window.NitratePlayer.isOpen()) return;
       if ((location.hash || '').startsWith('#/library')) renderLibrary(new URLSearchParams(location.hash.split('?')[1] || '').get('tab') || 'continue', routeToken);
     };
   }
@@ -4735,9 +4774,9 @@
   }
   /* The panel has no box while hidden, so player.js asks us to re-size when
      it opens and again whenever settings change. */
-  window.addEventListener('lift:panel-bgfx', () => { sizeBg(); syncBgFx(); });
+  window.addEventListener('nitrate:panel-bgfx', () => { sizeBg(); syncBgFx(); });
   /* Opening/closing the player changes whether the wallpaper may animate. */
-  window.addEventListener('lift:player-visibility', () => { sizeBg(); syncBgFx(); });
+  window.addEventListener('nitrate:player-visibility', () => { sizeBg(); syncBgFx(); });
 
   /* Local surfaces show the same screen-space pattern as the wall, so they must
      follow the page while it scrolls. The animation clock alone refreshes them
@@ -4759,10 +4798,10 @@
      disk before the process goes away. */
   function flushState() {
     try {
-      if (window.LiftPlayer && window.LiftPlayer.flush) window.LiftPlayer.flush();
+      if (window.NitratePlayer && window.NitratePlayer.flush) window.NitratePlayer.flush();
       flushOfficialProgress();
       mirrorAccount();
-      window.lift.store.setSync(state);
+      window.nitrate.store.setSync(state);
     } catch {
       /* closing anyway */
     }
@@ -4771,15 +4810,15 @@
 
   window.addEventListener('beforeunload', flushState);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && window.LiftPlayer && window.LiftPlayer.flush) {
-      window.LiftPlayer.flush();
+    if (document.visibilityState === 'hidden' && window.NitratePlayer && window.NitratePlayer.flush) {
+      window.NitratePlayer.flush();
       flushOfficialProgress();
     }
   });
 
   async function boot() {
     try {
-      const stored = await window.lift.store.get();
+      const stored = await window.nitrate.store.get();
       state = {
         settings: { ...DEFAULT_SETTINGS, ...(stored.settings || {}) },
         progress: stored.progress || {},
@@ -4821,9 +4860,9 @@
     } catch {
       /* defaults */
     }
-    if (window.LiftPlayer) {
-      window.LiftPlayer.init();
-      window.LiftPlayer.setSettings(settings());
+    if (window.NitratePlayer) {
+      window.NitratePlayer.init();
+      window.NitratePlayer.setSettings(settings());
     }
     applyTheme();
     applyNav();

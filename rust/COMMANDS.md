@@ -1,4 +1,4 @@
-# Nitrate — IPC contract (Electron `window.lift` → Tauri commands)
+# Nitrate — IPC contract (Electron `window.nitrate` → Tauri commands)
 
 Source of truth: `preload.js` (surface) + `main.js` (behaviour). The Rust side
 must not invent a different shape: the UI calls these and never touches
@@ -29,6 +29,30 @@ Write path (parity): `state.json.tmp` → `rename` (atomic), `JSON.stringify(v, 
 `mkdir -p` of the parent, silently ignore a read-only profile.
 Legacy migration: if no `state.json`, copy from `%APPDATA%\Seans` then
 `%APPDATA%\Lift`.
+
+## Cast graph
+
+| nitrate call | command | payload | returns |
+| --- | --- | --- | --- |
+| `castEpisode({id, title, originName, year, isSeries, season, episode})` | `cast_episode` | same | `{imdb, episodeImdb, year, credits[], names{}}` or `null` |
+
+`cast_episode` owns the four networked hops the renderer used to run inline
+(title search → episode list → billing block → Wikidata labels). Rules kept
+from `src/app.js`:
+
+- title search: `mainSearch(first:10, type:TITLE)`, score 40 + 35 exact name
+  (or +12 partial, −25 miss) + 25 exact year (+10 for ±1, −30 otherwise) +
+  `max(0, 10 - index)`; accept at `>= 60`, otherwise cache a miss.
+- episodes: `first: 250` per page, up to 6 pages, matched on season+episode.
+- credits: `first: 100`, categories actor/actress; a `primaryImage` counts only
+  when `height >= width * 0.9`, so wide stills never become portraits.
+- names: one SPARQL `VALUES` block (≤120 ids) for `ru`/`en` labels and `P18`.
+- cache: `<userData>/cast-cache.json`, 30 days for a hit, 3 days for a miss.
+  Warm resolves cost 0 ms; the renderer keeps its own localStorage cache for
+  the Electron shell.
+
+The renderer still does the catalogue matching: it holds `info.people.actors`,
+and matching 19 credits against it is free.
 
 ## API
 

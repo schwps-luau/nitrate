@@ -2,10 +2,10 @@
 
 /* Tauri bridge.
  *
- * The UI only ever talks to `window.lift`, the object Electron exposed from
+ * The UI only ever talks to `window.nitrate`, the object Electron exposed from
  * `preload.js`. This file builds the same object on top of Tauri commands when
  * the app runs inside the Tauri shell, and does nothing at all under Electron
- * (the preload already defined `window.lift`).
+ * (the preload already defined `window.nitrate`).
  *
  * Every command takes one `payload` argument, so the calls below stay a mirror
  * of `preload.js` instead of growing their own conventions.
@@ -13,7 +13,7 @@
 (() => {
   const tauri = window.__TAURI__;
   if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') return;
-  if (window.lift) return;
+  if (window.nitrate) return;
 
   const invoke = tauri.core.invoke;
   const call = (name, payload) => invoke(name, { payload });
@@ -26,7 +26,7 @@
     }
   };
 
-  const lift = {
+  const nitrate = {
     api: (path, options = {}) =>
       call('api_request', {
         path,
@@ -45,6 +45,7 @@
       }),
     json: (url, timeoutMs) => call('json_get', { url, timeoutMs }),
     portrait: (request) => call('cast_portrait', request),
+    castEpisode: (request) => call('cast_episode', request),
     probeStreams: (urls) => call('stream_probe', { urls }),
     store: {
       get: () => invoke('store_get'),
@@ -98,7 +99,7 @@
     }
   };
 
-  window.lift = lift;
+  window.nitrate = nitrate;
 
   /* ---------------------------------------------------------------- window */
 

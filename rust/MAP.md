@@ -12,7 +12,7 @@ Where things live:
 - `rust/research/` — one file per researched topic, primary sources only.
 - `rust/app/` — the Tauri application crate (entry point, commands, window, PiP).
 - `rust/COMMANDS.md` — the IPC contract every command must satisfy.
-- `src/bridge.js` — frontend shim that defines `window.lift` on Tauri; inert in Electron.
+- `src/bridge.js` — frontend shim that defines `window.nitrate` on Tauri; inert in Electron.
 - Electron sources — reference only, untouched: `main.js`, `preload.js`, `portrait.js`.
 
 ## Units
@@ -29,6 +29,23 @@ Where things live:
 | U8 | Compact PiP | `main.js` pip:* | open | bounds, pin, opacity persistence |
 | U9 | Packaging | `package.json` build | open | NSIS + portable, icon, version |
 | U10 | Smoke | `tests/smoke.mjs` | open | drive WebView2 over CDP |
+| U11 | Episode cast graph | `src/app.js` `episodeCastFor` | done | `cast_episode`: IMDb title → episode → credits → Wikidata, 30-day disk cache; cold ~3 s network, warm 0 ms |
+
+## Measured (Electron, cold, fresh profile)
+
+| Screen | Time | Bound by |
+| --- | --- | --- |
+| Home first paint | 3.98 s | six `img.faphz.com` posters ≈ 1.8 s each |
+| Title page | 0.78 s | IMDb GraphQL + posters |
+| Cast tab S5E5 | 3.11 s | IMDb 3×, Wikidata 2× |
+| Person page | 3.94 s | Wikidata + catalogue search + 23 posters |
+| Store write (3.7 KB) | 33 ms | not a problem |
+| Background FX frame | 8.3 ms | not a problem |
+
+The slow parts are network-bound, not CPU-bound: a Rust port removes the
+renderer from the wait and caches the graph, but cannot beat the round trips.
+The remaining wins are architectural — paint the cast list before Wikidata
+answers, and preload poster bytes.
 
 ## Open questions
 

@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('lift', {
+contextBridge.exposeInMainWorld('nitrate', {
   api: (path, options = {}) =>
     ipcRenderer.invoke('api:request', {
       path,

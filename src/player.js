@@ -71,7 +71,7 @@
   let stallTimer = null;
   let waitingTimer = null;
 
-  const api = (path, opts) => window.lift.api(path, opts);
+  const api = (path, opts) => window.nitrate.api(path, opts);
 
   /* --------------------------------------------------------------- utils */
 
@@ -234,8 +234,8 @@
   }
 
   function episodeWatched(item) {
-    if (current && window.LiftStore && typeof window.LiftStore.watchedFlag === 'function') {
-      const flag = window.LiftStore.watchedFlag(current.meta.id, item.season, item.episode);
+    if (current && window.NitrateStore && typeof window.NitrateStore.watchedFlag === 'function') {
+      const flag = window.NitrateStore.watchedFlag(current.meta.id, item.season, item.episode);
       if (flag !== null && flag !== undefined) return flag;
     }
     const p = storedEpisodeProgress(item);
@@ -269,7 +269,7 @@
         subtitlesDisabled: opts.subtitlesDisabled !== false
       }
     };
-    settings = (window.LiftStore && window.LiftStore.settings()) || {};
+    settings = (window.NitrateStore && window.NitrateStore.settings()) || {};
     panelOpen = false;
     panel.hidden = true;
     ui.classList.remove('panel-open');
@@ -294,7 +294,7 @@
     player.hidden = false;
     document.body.style.overflow = 'hidden';
     /* app.js stops the wallpaper animation while a video is on screen. */
-    window.dispatchEvent(new Event('lift:player-visibility'));
+    window.dispatchEvent(new Event('nitrate:player-visibility'));
     /* Keep keyboard focus inside the player: otherwise Tab walks the page
        behind it and the back button looks dead. */
     if (!wasOpen) {
@@ -492,7 +492,7 @@
     const hosts = domainList(pl, url);
     if (hosts.length < 2) return '';
     if (preferredDomain && hosts.includes(preferredDomain) && !failedHosts.has(preferredDomain)) return preferredDomain;
-    const probe = window.lift && window.lift.probeStreams;
+    const probe = window.nitrate && window.nitrate.probeStreams;
     /* Probing the mirrors costs about a second on a cold start. The stream's
        own host is tried first anyway and a dead one is caught by the network
        error handler, so the probe only primes the choice for the next open. */
@@ -801,7 +801,7 @@
   function persistVolume() {
     clearTimeout(volumeTimer);
     volumeTimer = setTimeout(() => {
-      if (window.LiftStore) window.LiftStore.patchSettings({ volume: video.volume, muted: video.muted });
+      if (window.NitrateStore) window.NitrateStore.patchSettings({ volume: video.volume, muted: video.muted });
     }, 250);
   }
 
@@ -953,7 +953,7 @@
   function persistColorSoon(cg) {
     clearTimeout(colorSaveTimer);
     colorSaveTimer = setTimeout(() => {
-      if (window.LiftStore) window.LiftStore.patchSettings({ colorGrade: cg });
+      if (window.NitrateStore) window.NitrateStore.patchSettings({ colorGrade: cg });
     }, 220);
   }
 
@@ -1008,7 +1008,7 @@
   function persistEqSoon(eq) {
     clearTimeout(eqSaveTimer);
     eqSaveTimer = setTimeout(() => {
-      if (window.LiftStore) window.LiftStore.patchSettings({ equalizer: eq });
+      if (window.NitrateStore) window.NitrateStore.patchSettings({ equalizer: eq });
     }, 220);
   }
 
@@ -1495,14 +1495,14 @@
   function persistSubSoon(patch) {
     clearTimeout(subSaveTimer);
     subSaveTimer = setTimeout(() => {
-      if (window.LiftStore) window.LiftStore.patchSettings(patch);
+      if (window.NitrateStore) window.NitrateStore.patchSettings(patch);
     }, 180);
   }
 
   function setSubSetting(patch) {
     Object.assign(settings, patch);
     applySubtitleStyle();
-    if (window.LiftStore) window.LiftStore.patchSettings(patch);
+    if (window.NitrateStore) window.NitrateStore.patchSettings(patch);
   }
 
   function eqPoints(gains) {
@@ -1581,7 +1581,7 @@
     renderPanel();
     /* The panel draws its own backdrop layer — let app.js size it now that it
        is visible (it has no layout box while hidden). */
-    window.dispatchEvent(new Event('lift:panel-bgfx'));
+    window.dispatchEvent(new Event('nitrate:panel-bgfx'));
   }
 
   function closePanel() {
@@ -1718,7 +1718,7 @@
         /* The choice survives the next episode and the next launch, instead of
            silently falling back to Auto on every manifest. */
         settings.quality = saved;
-        if (window.LiftStore) window.LiftStore.patchSettings({ quality: saved });
+        if (window.NitrateStore) window.NitrateStore.patchSettings({ quality: saved });
         panelBody.querySelectorAll('[data-q]').forEach((c) => c.classList.toggle('active', c === btn));
         renderQualityLabel();
       };
@@ -1734,7 +1734,7 @@
         if (out) out.textContent = fmtSpeed(value);
         clearTimeout(speedSaveTimer);
         speedSaveTimer = setTimeout(() => {
-          if (window.LiftStore) window.LiftStore.patchSettings({ speed: value });
+          if (window.NitrateStore) window.NitrateStore.patchSettings({ speed: value });
         }, 160);
       };
     }
@@ -1751,8 +1751,8 @@
         settings.videoScaleX = 100;
         settings.videoScaleY = 100;
         applyVideoFit();
-        if (window.LiftStore) {
-          window.LiftStore.patchSettings({ videoFit: id, videoScaleX: 100, videoScaleY: 100 });
+        if (window.NitrateStore) {
+          window.NitrateStore.patchSettings({ videoFit: id, videoScaleX: 100, videoScaleY: 100 });
         }
         renderPanel();
       };
@@ -1772,7 +1772,7 @@
         syncScaleChips();
         clearTimeout(scaleSaveTimer);
         scaleSaveTimer = setTimeout(() => {
-          if (window.LiftStore) window.LiftStore.patchSettings({ [key]: value });
+          if (window.NitrateStore) window.NitrateStore.patchSettings({ [key]: value });
         }, 180);
       };
     });
@@ -1783,7 +1783,7 @@
         if (!preset) return;
         settings.colorGrade = { preset: preset[0], ...preset[2] };
         applyColorGrade();
-        if (window.LiftStore) window.LiftStore.patchSettings({ colorGrade: settings.colorGrade });
+        if (window.NitrateStore) window.NitrateStore.patchSettings({ colorGrade: settings.colorGrade });
         renderPanel();
       };
     });
@@ -1792,7 +1792,7 @@
     if (reset) reset.onclick = () => {
       settings.colorGrade = { preset: 'off', brightness: 1, contrast: 1, saturation: 1, hue: 0 };
       applyColorGrade();
-      if (window.LiftStore) window.LiftStore.patchSettings({ colorGrade: settings.colorGrade });
+      if (window.NitrateStore) window.NitrateStore.patchSettings({ colorGrade: settings.colorGrade });
       renderPanel();
     };
 
@@ -1861,7 +1861,7 @@
         const label = audioNames[index] || (track && (track.name || track.lang)) || ('Дорожка ' + (index + 1));
         settings.audioName = label;
         if (current && current.prefs) current.prefs.audioTitle = label;
-        if (window.LiftStore) window.LiftStore.patchSettings({ audioName: label });
+        if (window.NitrateStore) window.NitrateStore.patchSettings({ audioName: label });
         renderAudioLabel();
         matchSubtitleToAudio(label);
         renderPanel();
@@ -1874,7 +1874,7 @@
         if (!preset) return;
         settings.equalizer = { preset: preset[0], gains: preset[2].slice() };
         applyEqualizer();
-        if (window.LiftStore) window.LiftStore.patchSettings({ equalizer: settings.equalizer });
+        if (window.NitrateStore) window.NitrateStore.patchSettings({ equalizer: settings.equalizer });
         renderPanel();
       };
     });
@@ -1883,7 +1883,7 @@
     if (reset) reset.onclick = () => {
       settings.equalizer = { preset: 'off', gains: [0, 0, 0, 0, 0] };
       applyEqualizer();
-      if (window.LiftStore) window.LiftStore.patchSettings({ equalizer: settings.equalizer });
+      if (window.NitrateStore) window.NitrateStore.patchSettings({ equalizer: settings.equalizer });
       renderPanel();
     };
 
@@ -2065,7 +2065,7 @@
   }
 
   function ensureEpisodeCast() {
-    const mod = window.LiftCast;
+    const mod = window.NitrateCast;
     if (!current || !mod || typeof mod.episodeCast !== 'function') return;
     if (!Array.isArray(current.cast) || !current.cast.length) return;
     const key = castKey();
@@ -2271,9 +2271,9 @@
       mark.onclick = (e) => {
         e.stopPropagation();
         const item = seriesEpisodes[Number(mark.dataset.epMark)];
-        if (!item || !current || !window.LiftStore) return;
+        if (!item || !current || !window.NitrateStore) return;
         const next = !episodeWatched(item);
-        window.LiftStore.setEpisodeWatched(current.meta.id, item.season, item.episode, next);
+        window.NitrateStore.setEpisodeWatched(current.meta.id, item.season, item.episode, next);
         renderEpisodesTab();
       };
       mark.onkeydown = (e) => {
@@ -2285,7 +2285,7 @@
     if (autoNext) autoNext.onclick = () => {
       const next = settings.autoNext === false;
       settings.autoNext = next;
-      if (window.LiftStore) window.LiftStore.patchSettings({ autoNext: next });
+      if (window.NitrateStore) window.NitrateStore.patchSettings({ autoNext: next });
       autoNext.querySelector('.switch').classList.toggle('on', next);
     };
 
@@ -2374,8 +2374,8 @@
   /* ------------------------------------------------------------- progress */
 
   function storedEpisodeProgress(item) {
-    if (!current || !window.LiftStore || typeof window.LiftStore.progressForEpisode !== 'function') return null;
-    return window.LiftStore.progressForEpisode(current.meta.id, item.season, item.episode) || null;
+    if (!current || !window.NitrateStore || typeof window.NitrateStore.progressForEpisode !== 'function') return null;
+    return window.NitrateStore.progressForEpisode(current.meta.id, item.season, item.episode) || null;
   }
 
   function progressKey() {
@@ -2427,7 +2427,7 @@
         : ((prev && prev.subtitleLabel) || ''),
       updatedAt: now
     };
-    window.LiftStore.saveProgress(progressKey(), entry);
+    window.NitrateStore.saveProgress(progressKey(), entry);
     /* The open «Серии» tab must not keep showing the current episode as
        unwatched while it is already being watched. */
     if (panelOpen && panelTab === 'episodes' && current) {
@@ -2456,7 +2456,7 @@
   }
 
   function notify() {
-    if (typeof window.LiftPlayer.onUpdate === 'function') window.LiftPlayer.onUpdate();
+    if (typeof window.NitratePlayer.onUpdate === 'function') window.NitratePlayer.onUpdate();
   }
 
   /* ------------------------------------------------------------- controls */
@@ -2610,7 +2610,7 @@
   $('opacity').addEventListener('input', (e) => {
     if (!pipMode || !pipSupported()) return;
     const value = clampOpacity(Number(e.target.value) / 100);
-    window.lift.pip.opacity(value).catch(() => {});
+    window.nitrate.pip.opacity(value).catch(() => {});
   });
   $('panel-close').onclick = closePanel;
   $('player-back').onclick = close;
@@ -2660,7 +2660,7 @@
   function toggleWindowFullscreen() {
     if (player.hidden) return;
     const on = document.body.classList.contains('is-fullscreen');
-    window.lift.win.fullscreen(!on);
+    window.nitrate.win.fullscreen(!on);
   }
 
   /* An incoming DOM fullscreen (shortcut, devtools) must not stack on the
@@ -2691,7 +2691,7 @@
   }
 
   function pipSupported() {
-    return !!(window.lift && window.lift.pip);
+    return !!(window.nitrate && window.nitrate.pip);
   }
 
   function updatePipUi() {
@@ -2719,7 +2719,7 @@
       try { await document.exitFullscreen(); } catch {}
     }
     let res = null;
-    try { res = await window.lift.pip.enter(); } catch {}
+    try { res = await window.nitrate.pip.enter(); } catch {}
     if (!res || !res.active) { toast('Не удалось открыть маленькое окно'); return; }
     pipMode = true;
     pipTop = !!res.alwaysOnTop;
@@ -2733,7 +2733,7 @@
     if (!pipMode) return;
     pipMode = false;
     let res = null;
-    try { res = await window.lift.pip.exit(); } catch {}
+    try { res = await window.nitrate.pip.exit(); } catch {}
     pipTop = !!(res && res.alwaysOnTop);
     updatePipUi();
     if (!player.hidden) {
@@ -2745,7 +2745,7 @@
   async function togglePipTop() {
     if (!pipSupported()) return;
     let actual = false;
-    try { actual = await window.lift.pip.top(!pipTop); } catch {}
+    try { actual = await window.nitrate.pip.top(!pipTop); } catch {}
     pipTop = !!actual;
     updatePipUi();
     toast(pipTop ? 'Окно поверх всех программ' : 'Окно больше не поверх всех');
@@ -2757,14 +2757,14 @@
     pipTop = false;
     updatePipUi();
     if (pipSupported()) {
-      try { window.lift.pip.exit(); } catch {}
+      try { window.nitrate.pip.exit(); } catch {}
     }
   }
 
   /* The main process leaves the compact mode on its own when F11 goes
      fullscreen; the player only has to drop its compact chrome on the news. */
-  if (pipSupported() && window.lift.pip.onChange) {
-    window.lift.pip.onChange((state) => {
+  if (pipSupported() && window.nitrate.pip.onChange) {
+    window.nitrate.pip.onChange((state) => {
       if (!state || state.active || !pipMode) return;
       pipMode = false;
       pipTop = false;
@@ -2790,7 +2790,7 @@
     clearTimeout(hideTimer);
     resetMedia();
     player.hidden = true;
-    window.dispatchEvent(new Event('lift:player-visibility'));
+    window.dispatchEvent(new Event('nitrate:player-visibility'));
     player.classList.remove('idle');
     player.classList.remove('cursor-hidden');
     chromeHover = false;
@@ -2809,7 +2809,7 @@
     activeUrl = '';
     triedDomains = new Set();
     notify();
-    if (typeof window.LiftPlayer.onClose === 'function') window.LiftPlayer.onClose();
+    if (typeof window.NitratePlayer.onClose === 'function') window.NitratePlayer.onClose();
   }
 
   /* Esc never drops straight to the catalog: it closes the panel, then hides
@@ -2872,7 +2872,7 @@
   /* ----------------------------------------------------------------- init */
 
   function init() {
-    const s = (window.LiftStore && window.LiftStore.settings()) || {};
+    const s = (window.NitrateStore && window.NitrateStore.settings()) || {};
     settings = s;
     applyVolume();
     applyColorGrade();
@@ -2894,7 +2894,7 @@
   /* The credits list appears at once with its placeholder portrait; the main
      process then sends a cropped, year-matched photo one row at a time. The
      swap happens in place so playback and scrolling are never interrupted. */
-  window.addEventListener('lift:cast-photo', (event) => {
+  window.addEventListener('nitrate:cast-photo', (event) => {
     const detail = (event && event.detail) || {};
     const key = String(detail.key || '');
     const photo = String(detail.photo || '');
@@ -2922,7 +2922,7 @@
     if (img.getAttribute('src') !== photo) img.src = photo;
   });
 
-  window.LiftPlayer = {
+  window.NitratePlayer = {
     open,
     close,
     init,

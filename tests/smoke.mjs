@@ -86,7 +86,7 @@ console.log(`Nitrate smoke: ${EXE}`);
 // The renderer boots asynchronously — wait until the store is exposed.
 let original = null;
 for (let i = 0; i < 80; i++) {
-  try { original = await ev(`JSON.stringify(window.LiftStore.settings())`); break; } catch { await sleep(250); }
+  try { original = await ev(`JSON.stringify(window.NitrateStore.settings())`); break; } catch { await sleep(250); }
 }
 if (!original) {
   console.error('Приложение не инициализировалось за 20 с');
@@ -97,7 +97,7 @@ if (!original) {
 await check('запуск и главный экран', async () => {
   await ev(`location.hash = '#/home'`);
   await sleep(900);
-  const r = await ev(`({ ok: !!window.LiftStore && !!document.getElementById('app'), hash: location.hash })`);
+  const r = await ev(`({ ok: !!window.NitrateStore && !!document.getElementById('app'), hash: location.hash })`);
   assert(r.ok, 'приложение не инициализировалось');
   return `hash=${r.hash}`;
 });
@@ -133,7 +133,7 @@ await check('темы не влияют на фон', async () => {
   const rows = await ev(`(async () => {
     const out = [];
     for (const t of ['contrast','graphite','warm','cool']) {
-      window.LiftStore.patchSettings({ theme: t });
+      window.NitrateStore.patchSettings({ theme: t });
       await new Promise(r => setTimeout(r, 80));
       out.push({ t, attr: document.documentElement.getAttribute('data-theme'),
                  bg: getComputedStyle(document.body).backgroundColor });
@@ -149,11 +149,11 @@ await check('темы не влияют на фон', async () => {
 
 await check('все эффекты рисуются в контрастной теме', async () => {
   const rows = await ev(`(async () => {
-    window.LiftStore.patchSettings({ theme:'contrast', bgIntensity:100 });
+    window.NitrateStore.patchSettings({ theme:'contrast', bgIntensity:100 });
     const c = document.getElementById('bgfx');
     const out = [];
     for (const mode of ['triangles','grid','dots','waves','stars','aurora','orbits','scan','none']) {
-      window.LiftStore.patchSettings({ bgEffect: mode });
+      window.NitrateStore.patchSettings({ bgEffect: mode });
       await new Promise(r => setTimeout(r, 220));
       let painted = 0;
       if (mode !== 'none') {
@@ -183,7 +183,7 @@ await check('фон синхронизирован с поверхностью',
     host.setAttribute('data-fx-surface', '');
     host.style.cssText = 'position:fixed;left:160px;top:200px;width:320px;height:180px;z-index:0;pointer-events:none';
     document.body.appendChild(host);
-    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    window.NitrateStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
     for (let i = 0; i < 40 && !(host.querySelector('.fx-surface') && host.querySelector('.fx-surface').width); i++) {
       await new Promise(r => setTimeout(r, 100));
     }
@@ -224,7 +224,7 @@ await check('эффект накладывается на карточки на�
     for (let i = 0; i < 60 && !document.querySelector('.setting-card'); i++) {
       await new Promise(r => setTimeout(r, 120));
     }
-    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    window.NitrateStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
     for (let i = 0; i < 40 && !document.querySelector('.setting-card .fx-surface'); i++) {
       await new Promise(r => setTimeout(r, 100));
     }
@@ -249,7 +249,7 @@ await check('сайдбар получает эффект', async () => {
   const r = await ev(`(async () => {
     location.hash = '#/home';
     await new Promise(r => setTimeout(r, 600));
-    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    window.NitrateStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
     for (let i = 0; i < 40 && !document.querySelector('#sidebar > .fx-surface'); i++) {
       await new Promise(r => setTimeout(r, 100));
     }
@@ -304,7 +304,7 @@ await check('эффект не отстаёт при прокрутке', async 
     for (let i = 0; i < 60 && !document.querySelector('.setting-card .fx-surface'); i++) {
       await new Promise(r => setTimeout(r, 120));
     }
-    window.LiftStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+    window.NitrateStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
     await new Promise(r => setTimeout(r, 500));
     const view = document.getElementById('view');
     const bg = document.getElementById('bgfx');
@@ -373,8 +373,8 @@ await check('селекторы открывают собственное мен
 
 await check('история удаляется по одной карточке', async () => {
   const r = await ev(`(async () => {
-    window.LiftStore.addHistory({ id: 'smoke-h1', title: 'Smoke One', poster: '', year: 2020, type: 1 });
-    window.LiftStore.addHistory({ id: 'smoke-h2', title: 'Smoke Two', poster: '', year: 2021, type: 1 });
+    window.NitrateStore.addHistory({ id: 'smoke-h1', title: 'Smoke One', poster: '', year: 2020, type: 1 });
+    window.NitrateStore.addHistory({ id: 'smoke-h2', title: 'Smoke Two', poster: '', year: 2021, type: 1 });
     location.hash = '#/library?tab=history';
     for (let i = 0; i < 40 && !document.querySelector('.card[data-id="smoke-h1"] [data-action="forget-history"]'); i++) {
       await new Promise(r => setTimeout(r, 120));
@@ -396,7 +396,7 @@ await check('история удаляется по одной карточке'
 
 await check('крестик удаления виден только при наведении', async () => {
   const meta = await ev(`(async () => {
-    window.LiftStore.addHistory({ id: 'smoke-h3', title: 'Smoke Three', poster: '', year: 2022, type: 1 });
+    window.NitrateStore.addHistory({ id: 'smoke-h3', title: 'Smoke Three', poster: '', year: 2022, type: 1 });
     /* The previous check already sits on this tab, and setting the same hash
        fires no hashchange; bounce through home to force a re-render. */
     location.hash = '#/home';
@@ -469,11 +469,11 @@ await check('новая тема применяется', async () => {
     for (let i = 0; i < 40 && !document.querySelector('.chip[data-theme]'); i++) {
       await new Promise(r => setTimeout(r, 120));
     }
-    window.LiftStore.patchSettings({ theme: 'rose' });
+    window.NitrateStore.patchSettings({ theme: 'rose' });
     await new Promise(r => setTimeout(r, 120));
     const t = document.documentElement.getAttribute('data-theme');
     const cards = document.querySelectorAll('.chip[data-theme]').length;
-    window.LiftStore.patchSettings({ theme: 'contrast' });
+    window.NitrateStore.patchSettings({ theme: 'contrast' });
     return { t, cards };
   })()`);
   assert(r.t === 'rose', `data-theme = ${r.t}`);
@@ -489,7 +489,7 @@ await check('разделы меню и профиль настраиваютс�
     }
     const toggle = document.querySelector('#nav-config [data-nav-toggle="cartoons"]');
     if (!toggle) return { error: 'нет переключателя разделов' };
-    window.LiftStore.patchSettings({ navHidden: ['cartoons', 'anime_films', 'tvshows'] });
+    window.NitrateStore.patchSettings({ navHidden: ['cartoons', 'anime_films', 'tvshows'] });
     await new Promise(r => setTimeout(r, 160));
     const had = [...document.querySelectorAll('#nav .nav-item')].some((b) => b.dataset.navKey === 'cartoons');
     toggle.click();
@@ -504,7 +504,7 @@ await check('разделы меню и профиль настраиваютс�
     document.getElementById('profile-save').click();
     await new Promise(r => setTimeout(r, 160));
     const chip = document.getElementById('nav-account-name').textContent;
-    window.LiftStore.patchSettings({ profileName: '' });
+    window.NitrateStore.patchSettings({ profileName: '' });
     return { error: null, had, shown, hiddenAgain, chip };
   })()`);
   assert(!r.error, r.error || '');
@@ -540,16 +540,16 @@ await check('пробел не активирует кнопку под фоку
 
 await check('вкладка «Актёры» берёт титры серии', async () => {
   const r = await ev(`(async () => {
-    if (!window.LiftCast) return { error: 'нет window.LiftCast' };
+    if (!window.NitrateCast) return { error: 'нет window.NitrateCast' };
     const info = await (await fetch('https://api.liftw.ws/info/454')).json();
     const cast = info.people.actors.slice();
-    const items = await window.LiftCast.episodeCast({
+    const items = await window.NitrateCast.episodeCast({
       id: '454', title: 'Менталист', originName: 'The Mentalist', year: 2008,
       isSeries: true, season: 5, episode: 5, actors: cast
     });
     const vanPelt = (items || []).find((x) => x.role === 'Grace Van Pelt');
     const photos = (items || []).filter((x) => x.photo).length;
-    const s6 = await window.LiftCast.episodeCast({
+    const s6 = await window.NitrateCast.episodeCast({
       id: '454', title: 'Менталист', originName: 'The Mentalist', year: 2008,
       isSeries: true, season: 6, episode: 12, actors: []
     });
@@ -561,7 +561,7 @@ await check('вкладка «Актёры» берёт титры серии', 
         { episode: 5, episode_label: '5', title: 'Red Dawn', duration: 2593, streams: { hls: '' } }
       ] }]
     };
-    window.LiftPlayer.open({
+    window.NitratePlayer.open({
       id: 'smoke-cast', title: 'Менталист', originName: 'The Mentalist',
       poster: '', year: 2008, type: 3, cast, playlist: pl, season: 5, episode: 5, position: 0
     }).catch(() => {});
@@ -589,7 +589,7 @@ await check('вкладка «Актёры» берёт титры серии', 
     await new Promise((r) => setTimeout(r, 700));
     const afterClick = {
       hash: decodeURIComponent(location.hash),
-      open: window.LiftPlayer.isOpen()
+      open: window.NitratePlayer.isOpen()
     };
     location.hash = '#/home';
     await new Promise((r) => setTimeout(r, 200));
@@ -599,7 +599,7 @@ await check('вкладка «Актёры» берёт титры серии', 
       photos, grace6: grace6 ? grace6.role : null,
       s6total: s6 ? s6.length : 0,
       rows, head, firstRole, clickable, lifted, afterClick,
-      closed: !window.LiftPlayer.isOpen()
+      closed: !window.NitratePlayer.isOpen()
     };
   })()`);
   assert(!r.error, r.error || '');
@@ -636,7 +636,7 @@ await check('просмотр сразу отмечает серию, ползу
     const season = Number(card.dataset.season);
     const episode = Number(card.dataset.episode);
     const key = '454:' + season + ':' + episode;
-    window.LiftStore.saveProgress(key, {
+    window.NitrateStore.saveProgress(key, {
       id: '454', title: 'Менталист', poster: '', year: 2008, type: 3,
       season, episode, position: 1860, duration: 2400, updatedAt: Date.now()
     });
@@ -644,9 +644,9 @@ await check('просмотр сразу отмечает серию, ползу
     /* 31 minutes watched must paint the card without leaving the page. */
     const watched = card.classList.contains('watched');
     const mark = !!card.querySelector('.ep-mark.on');
-    window.LiftStore.setEpisodeWatched('454', season, episode, false);
+    window.NitrateStore.setEpisodeWatched('454', season, episode, false);
 
-    await window.LiftPlayer.open({
+    await window.NitratePlayer.open({
       id: 'smoke-panel', title: 'Менталист', originName: 'The Mentalist',
       poster: '', year: 2008, type: 3, cast: [],
       playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
@@ -662,7 +662,7 @@ await check('просмотр сразу отмечает серию, ползу
     const sections = [...document.querySelectorAll('.panel-section-head span')].map((x) => x.textContent);
     const pipBtn = document.getElementById('btn-pip');
     const seekBuf = getComputedStyle(document.getElementById('seek-buffer')).backgroundColor;
-    window.LiftPlayer.close();
+    window.NitratePlayer.close();
     await new Promise((res) => setTimeout(res, 150));
     /* Leave no panel chips behind: later checks look at the active chip. */
     const bodyLeft = document.querySelector('.panel-body');
@@ -688,7 +688,7 @@ await check('просмотр сразу отмечает серию, ползу
 
 await check('масштаб по осям, скорость в «×», автосерия в «Серии»', async () => {
   const r = JSON.parse(await ev(`(async () => {
-    await window.LiftPlayer.open({
+    await window.NitratePlayer.open({
       id: 'scale-panel', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
       playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
         { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} },
@@ -696,7 +696,7 @@ await check('масштаб по осям, скорость в «×», авто�
       ] }] },
       season: 6, episode: 12, position: 0
     }).catch(() => {});
-    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    for (let i = 0; i < 40 && !window.NitratePlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
     await new Promise((res) => setTimeout(res, 350));
     document.getElementById('btn-settings').click();
     await new Promise((res) => setTimeout(res, 300));
@@ -730,7 +730,7 @@ await check('масштаб по осям, скорость в «×», авто�
     await new Promise((res) => setTimeout(res, 250));
     const autoInEpisodes = !!document.querySelector('.panel-body [data-autonext]');
 
-    window.LiftPlayer.close();
+    window.NitratePlayer.close();
     await new Promise((res) => setTimeout(res, 250));
     return JSON.stringify({
       chips, hasEm: !!(scaleHead && scaleHead.querySelector('em')),
@@ -761,8 +761,8 @@ await check('масштаб по осям, скорость в «×», авто�
 
 await check('цвет субтитров применяется к living-стилю', async () => {
   const r = await ev(`(async () => {
-    const s = window.LiftStore.settings();
-    window.LiftPlayer.setSettings({ ...s, subtitleColor:'#ffd76a' });
+    const s = window.NitrateStore.settings();
+    window.NitratePlayer.setSettings({ ...s, subtitleColor:'#ffd76a' });
     await new Promise(r => setTimeout(r, 120));
     const box = document.getElementById('subs-box');
     return { hi: box.style.getPropertyValue('--sub-hi'),
@@ -798,7 +798,7 @@ await check('караоке-заполнение управляет ширино
 
 await check('компактное окно: поверх всех, оси независимы, пин работает', async () => {
   const r = await ev(`(async () => {
-    await window.LiftPlayer.open({
+    await window.NitratePlayer.open({
       id: 'pip-smoke', title: 'Менталист', originName: 'The Mentalist',
       poster: '', year: 2008, type: 3, cast: [],
       playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
@@ -806,14 +806,14 @@ await check('компактное окно: поверх всех, оси нез
       ] }] },
       season: 6, episode: 12, position: 0
     }).catch(() => {});
-    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    for (let i = 0; i < 40 && !window.NitratePlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
     await new Promise((res) => setTimeout(res, 400));
     const before = [outerWidth, outerHeight];
     document.getElementById('btn-pip').click();
     for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
       await new Promise((res) => setTimeout(res, 150));
     }
-    const state = await window.lift.pip.state();
+    const state = await window.nitrate.pip.state();
     const small = [outerWidth, outerHeight];
     /* Mouse motion anywhere must keep the bar hidden; only a click wakes it. */
     const idleProbe = await (async () => {
@@ -842,7 +842,7 @@ await check('компактное окно: поверх всех, оси нез
     slider.value = '60';
     slider.dispatchEvent(new Event('input', { bubbles: true }));
     await new Promise((res) => setTimeout(res, 350));
-    const opacity = await window.lift.pip.state();
+    const opacity = await window.nitrate.pip.state();
     const sliderInfo = {
       visible: getComputedStyle(wrap).display !== 'none',
       fits: wrapBox.width > 40 && wrapBox.right <= innerWidth + 1,
@@ -850,7 +850,7 @@ await check('компактное окно: поверх всех, оси нез
     };
     document.getElementById('btn-pin').click();
     await new Promise((res) => setTimeout(res, 500));
-    const unpinned = await window.lift.pip.state();
+    const unpinned = await window.nitrate.pip.state();
     /* Leave the mode and come back: the size and the unpinned state must stick. */
     document.getElementById('btn-pip').click();
     for (let i = 0; i < 30 && document.body.classList.contains('pip-mode'); i++) {
@@ -862,11 +862,11 @@ await check('компактное окно: поверх всех, оси нез
       await new Promise((res) => setTimeout(res, 150));
     }
     await new Promise((res) => setTimeout(res, 400));
-    const again = await window.lift.pip.state();
+    const again = await window.nitrate.pip.state();
     const againSize = [outerWidth, outerHeight];
     document.getElementById('btn-pin').click();
     await new Promise((res) => setTimeout(res, 500));
-    const pinned = await window.lift.pip.state();
+    const pinned = await window.nitrate.pip.state();
     document.getElementById('btn-pip').click();
     for (let i = 0; i < 30 && document.body.classList.contains('pip-mode'); i++) {
       await new Promise((res) => setTimeout(res, 150));
@@ -875,7 +875,7 @@ await check('компактное окно: поверх всех, оси нез
     const after = [outerWidth, outerHeight];
     const pipMode = document.body.classList.contains('pip-mode');
     const sliderAfter = getComputedStyle(document.querySelector('.opacity-wrap')).display;
-    window.LiftPlayer.close();
+    window.NitratePlayer.close();
     await new Promise((res) => setTimeout(res, 300));
     return { error: null, before, small, free, state, idleProbe, opacity, sliderInfo, unpinned, again, againSize, pinned, after, pipMode, sliderAfter };
   })()`);
@@ -897,8 +897,8 @@ await check('компактное окно: поверх всех, оси нез
   assert(Math.abs(r.after[0] - r.before[0]) <= 2 && Math.abs(r.after[1] - r.before[1]) <= 2,
     'окно не вернулось к прежнему размеру: ' + r.before.join('x') + ' → ' + r.after.join('x'));
   let saved = 'файл не проверялся';
-  if (process.env.SEANS_USER_DATA) {
-    const file = path.join(process.env.SEANS_USER_DATA, 'pip-state.json');
+  if (process.env.NITRATE_USER_DATA) {
+    const file = path.join(process.env.NITRATE_USER_DATA, 'pip-state.json');
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert(Math.abs(data.rect.width - r.againSize[0]) <= 4, 'pip-state.json: ширина ' + data.rect.width);
     assert(data.alwaysOnTop === true, 'pip-state.json: пин не сохранился');
@@ -910,19 +910,19 @@ await check('компактное окно: поверх всех, оси нез
 
 await check('вход в компакт из развёрнутого окна не раздувает его', async () => {
   const r = await ev(`(async () => {
-    window.lift.win.toggleMaximize();
+    window.nitrate.win.toggleMaximize();
     await new Promise((res) => setTimeout(res, 900));
     const before = [outerWidth, outerHeight];
     const t0 = performance.now();
-    await window.lift.pip.enter();
+    await window.nitrate.pip.enter();
     const enterMs = Math.round(performance.now() - t0);
     await new Promise((res) => setTimeout(res, 800));
     const small = [outerWidth, outerHeight];
     const pos = [screenX, screenY];
-    await window.lift.pip.exit();
+    await window.nitrate.pip.exit();
     await new Promise((res) => setTimeout(res, 900));
     const after = [outerWidth, outerHeight];
-    window.lift.win.toggleMaximize();
+    window.nitrate.win.toggleMaximize();
     await new Promise((res) => setTimeout(res, 700));
     return { error: null, before, enterMs, small, pos, after };
   })()`);
@@ -937,18 +937,18 @@ await check('вход в компакт из развёрнутого окна �
 
 await check('полный экран и компакт выключают друг друга', async () => {
   const setFull = async (on) => {
-    await ev(`window.lift.win.fullscreen(${on})`);
+    await ev(`window.nitrate.win.fullscreen(${on})`);
     await sleep(1100);
   };
   const opened = JSON.parse(await ev(`(async () => {
-    await window.LiftPlayer.open({
+    await window.NitratePlayer.open({
       id: 'pip-f11', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
       playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
         { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} }
       ] }] },
       season: 6, episode: 12, position: 0
     }).catch(() => {});
-    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    for (let i = 0; i < 40 && !window.NitratePlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
     await new Promise((res) => setTimeout(res, 400));
     document.getElementById('btn-pip').click();
     for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
@@ -957,7 +957,7 @@ await check('полный экран и компакт выключают дру
     await new Promise((res) => setTimeout(res, 500));
     return JSON.stringify({
       pipMode: document.body.classList.contains('pip-mode'),
-      active: (await window.lift.pip.state()).active,
+      active: (await window.nitrate.pip.state()).active,
       size: [outerWidth, outerHeight]
     });
   })()`));
@@ -966,7 +966,7 @@ await check('полный экран и компакт выключают дру
   await setFull(true);
   const fromF11 = JSON.parse(await ev(`(async () => JSON.stringify({
     pipMode: document.body.classList.contains('pip-mode'),
-    active: (await window.lift.pip.state()).active,
+    active: (await window.nitrate.pip.state()).active,
     size: [outerWidth, outerHeight]
   }))()`));
   assert(!fromF11.pipMode && !fromF11.active, 'F11 не выключил компакт: ' + JSON.stringify(fromF11));
@@ -977,7 +977,7 @@ await check('полный экран и компакт выключают дру
   await setFull(false);
   const backRound = JSON.parse(await ev(`(async () => JSON.stringify({
     pipMode: document.body.classList.contains('pip-mode'),
-    active: (await window.lift.pip.state()).active,
+    active: (await window.nitrate.pip.state()).active,
     size: [outerWidth, outerHeight]
   }))()`));
   assert(!backRound.pipMode && !backRound.active, 'F11 вернул компакт: ' + JSON.stringify(backRound));
@@ -993,7 +993,7 @@ await check('полный экран и компакт выключают дру
     await new Promise((res) => setTimeout(res, 700));
     return JSON.stringify({
       pipMode: document.body.classList.contains('pip-mode'),
-      active: (await window.lift.pip.state()).active,
+      active: (await window.nitrate.pip.state()).active,
       size: [outerWidth, outerHeight]
     });
   })()`));
@@ -1008,14 +1008,14 @@ await check('полный экран и компакт выключают дру
     }
     await new Promise((res) => setTimeout(res, 900));
     return JSON.stringify({
-      active: (await window.lift.pip.state()).active,
+      active: (await window.nitrate.pip.state()).active,
       size: [outerWidth, outerHeight]
     });
   })()`));
   assert(!exited.active, 'компакт не выключился');
   await setFull(false);
   const home = JSON.parse(await ev(`(async () => {
-    window.LiftPlayer.close();
+    window.NitratePlayer.close();
     await new Promise((res) => setTimeout(res, 400));
     return JSON.stringify({ pipMode: document.body.classList.contains('pip-mode'), size: [outerWidth, outerHeight] });
   })()`));
@@ -1026,14 +1026,14 @@ await check('полный экран и компакт выключают дру
 
 await check('клавиши F и C в компактном окне', async () => {
   const opened = JSON.parse(await ev(`(async () => {
-    await window.LiftPlayer.open({
+    await window.NitratePlayer.open({
       id: 'pip-keys', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
       playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
         { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} }
       ] }] },
       season: 6, episode: 12, position: 0
     }).catch(() => {});
-    for (let i = 0; i < 40 && !window.LiftPlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
+    for (let i = 0; i < 40 && !window.NitratePlayer.isOpen(); i++) await new Promise((res) => setTimeout(res, 150));
     await new Promise((res) => setTimeout(res, 400));
     document.getElementById('btn-pip').click();
     for (let i = 0; i < 30 && !document.body.classList.contains('pip-mode'); i++) {
@@ -1056,7 +1056,7 @@ await check('клавиши F и C в компактном окне', async () =
   await sleep(1200);
   const withF = JSON.parse(await ev(`(async () => JSON.stringify({
     pipMode: document.body.classList.contains('pip-mode'),
-    active: (await window.lift.pip.state()).active,
+    active: (await window.nitrate.pip.state()).active,
     full: document.body.classList.contains('is-fullscreen'),
     size: [outerWidth, outerHeight]
   }))()`));
@@ -1066,7 +1066,7 @@ await check('клавиши F и C в компактном окне', async () =
   await ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }))`);
   await sleep(1200);
   const home = JSON.parse(await ev(`(async () => {
-    window.LiftPlayer.close();
+    window.NitratePlayer.close();
     await new Promise((res) => setTimeout(res, 400));
     return JSON.stringify({
       full: document.body.classList.contains('is-fullscreen'),
@@ -1147,8 +1147,8 @@ await check('подборка «Шедевр» собирается из кат�
 
 await check('В ролях на странице фильма — те же карточки, что в плеере', async () => {
   const r = await ev(`(async () => {
-    if (window.LiftPlayer && window.LiftPlayer.isOpen()) {
-      window.LiftPlayer.close();
+    if (window.NitratePlayer && window.NitratePlayer.isOpen()) {
+      window.NitratePlayer.close();
       await new Promise((res) => setTimeout(res, 600));
     }
     location.hash = '#/title/454';
@@ -1199,7 +1199,7 @@ await check('нет ошибок в консоли', async () => {
 });
 
 // Restore whatever the user had selected before the test.
-await ev(`window.LiftStore.patchSettings(${JSON.stringify(JSON.parse(original))})`);
+await ev(`window.NitrateStore.patchSettings(${JSON.stringify(JSON.parse(original))})`);
 cleanup();
 
 const failed = results.filter((r) => !r.ok).length;
