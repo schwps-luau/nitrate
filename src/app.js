@@ -2117,7 +2117,7 @@
   const personProjects = new Map();
   const personProjectsPending = new Map();
   const personFailures = new Map();
-  const PERSON_CACHE_KEY = 'nitrate.personProjects.v1';
+  const PERSON_CACHE_KEY = 'nitrate.personProjects.v2';
   const PERSON_CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
   const PERSON_FAILURE_TTL = 5 * 60 * 1000;
   const PERSON_CACHE_MAX = 150;
@@ -2716,7 +2716,10 @@
                 poster: hit.poster,
                 year: hit.year,
                 type: hit.type,
-                quality: hit.quality
+                quality: hit.quality,
+                imdb_rating: Number(hit.imdb_rating) || 0,
+                kp_rating: Number(hit.kp_rating) || 0,
+                views: Number(hit.views) || 0
               });
             }
           } catch {
@@ -2743,6 +2746,64 @@
     }
   }
 
+  /* The catalogue person record only knows how many credits exist, so the
+     filmography comes from Wikidata and is matched back to catalogue rows.
+     The hero and the facts are already painted when that lands — this fills the
+     counters, the filter chips and the poster grid underneath them. */
+  const PERSON_KINDS = [
+    { key: 'film', label: 'Фильмы' },
+    { key: 'series', label: 'Сериалы' },
+    { key: 'cartoon', label: 'Мультфильмы' },
+    { key: 'anime', label: 'Аниме' }
+  ];
+
+  function projectKind(type) {
+    const value = Number(type) || 0;
+    if (value === 2) return 'cartoon';
+    if (value === 3) return 'series';
+    if (value === 4) return 'anime';
+    return 'film';
+  }
+
+  function projectKindMatch(type, kind) {
+    return kind === 'all' || projectKind(type) === kind;
+  }
+
+  function projectsLabel(count, first, last) {
+    const works = count + ' ' + core.plural(count, 'проект', 'проекта', 'проектов');
+    const span = first && last ? (first === last ? String(first) : first + '–' + last) : '';
+    return span ? works + ' · ' + span : works;
+  }
+
+  /* `imdb_rating` comes with the catalogue hit, so the profile can point at
+     what the person is actually known for without another network pass. */
+  const BEST_LIMIT = 6;
+
+  function rateProjectCards(items) {
+    const ratings = new Map(items.map((it) => [String(it.id), Number(it.imdb_rating) || 0]));
+    document.querySelectorAll('#person-projects .card, #person-best .card').forEach((el) => {
+      const rating = ratings.get(String(el.dataset.id));
+      if (!rating) return;
+      const poster = el.querySelector('.card-poster');
+      if (!poster || poster.querySelector('.person-rating')) return;
+      const badge = document.createElement('span');
+      badge.className = 'person-rating';
+      badge.textContent = rating.toFixed(1).replace('.', ',');
+      badge.title = 'Рейтинг IMDb ' + badge.textContent;
+      poster.appendChild(badge);
+    });
+  }
+
+  function personBestRow(items) {
+    return `<section class="row-block person-best-row">
+      <div class="section-head"><div>
+        <div class="section-title">Лучшее</div>
+        <div class="page-sub">по рейтингу IMDb</div>
+      </div></div>
+      <div class="row-scroll">${items.map((it) => card(it)).join('')}</div>
+    </section>`;
+  }
+
   async function fillPersonProjects(p, token) {
     const box = view.querySelector('#person-projects');
     if (!box) return;
@@ -2755,12 +2816,14 @@
     if (token !== routeToken) return;
     const target = view.querySelector('#person-projects');
     if (!target) return;
+    const sub = view.querySelector('#person-projects-sub');
     if (!result.items.length) {
       const text = result.reason === 'no-id'
         ? 'Для этого человека в базе нет IMDb-идентификатора, поэтому список проектов недоступен.'
         : result.reason === 'error'
           ? 'Не удалось загрузить проекты. Проверьте подключение к интернету.'
           : 'В каталоге не нашлось проектов с этим человеком.';
+      if (sub) sub.textContent = 'Проекты не найдены';
       target.outerHTML = `<div class="empty person-projects-empty">
         <div class="empty-title">Проекты не найдены</div>
         <div class="empty-sub">${esc(text)}</div>
@@ -2768,7 +2831,54 @@
       </div>`;
       return;
     }
-    target.outerHTML = `<div class="grid" id="person-projects">${result.items.map((it) => card(it)).join('')}</div>`;
+    const counts = { film: 0, series: 0, cartoon: 0, anime: 0 };
+    for (const item of result.items) counts[projectKind(item.type)] += 1;
+    const years = result.items.map((it) => Number(it.year) || 0).filter((year) => year > 0);
+    const first = years.length ? Math.min(...years) : 0;
+    const last = years.length ? Math.max(...years) : 0;
+    const stat = (key, value) => {
+      const el = view.querySelector('[data-person-stat="' + key + '"]');
+      if (el && value !== undefined && value !== null && value !== '') el.textContent = value;
+    };
+    stat('films', counts.film);
+    stat('series', counts.series);
+    stat('years', first && last ? (first === last ? String(first) : first + '–' + last) : '—');
+    if (sub) {
+      sub.textContent = projectsLabel(result.items.length, first, last);
+      sub.dataset.all = sub.textContent;
+    }
+    const kinds = PERSON_KINDS.filter((kind) => counts[kind.key] > 0);
+    const chips = view.querySelector('#person-filter');
+    if (chips) {
+      if (kinds.length > 1) {
+        const all = [{ key: 'all', label: 'Всё', count: result.items.length }]
+          .concat(kinds.map((kind) => ({ ...kind, count: counts[kind.key] })));
+        chips.hidden = false;
+        chips.innerHTML = all.map((kind, i) => (
+          `<button class="chip${i === 0 ? ' active' : ''}" data-action="person-filter" data-kind="${kind.key}">` +
+          `${kind.label}<span class="chip-count">${kind.count}</span></button>`
+        )).join('');
+      } else {
+        chips.hidden = true;
+        chips.innerHTML = '';
+      }
+    }
+    target.outerHTML = `<div class="grid person-grid" id="person-projects">${result.items.map((it) => card(it)).join('')}</div>`;
+    const best = view.querySelector('#person-best');
+    if (best) {
+      const top = result.items
+        .filter((it) => Number(it.imdb_rating) > 0)
+        .sort((a, b) => (Number(b.imdb_rating) - Number(a.imdb_rating)) || (Number(b.views) - Number(a.views)))
+        .slice(0, BEST_LIMIT);
+      if (top.length >= 3) {
+        best.hidden = false;
+        best.innerHTML = personBestRow(top);
+      } else {
+        best.hidden = true;
+        best.innerHTML = '';
+      }
+    }
+    rateProjectCards(result.items);
     enhanceBits();
   }
 
@@ -2786,10 +2896,14 @@
       name: p.name || '',
       photo: p.avatar_url || p.photo_url || p.profile_url || '',
       birthday: p.birthday || '',
+      deathday: p.deathday || '',
       place_of_birth: p.place_of_birth || '',
       roles: Array.isArray(p.roles) ? p.roles : [],
       total: (p.filmography || {}).total || 0,
-      bio: cleanDescription(p.biography) || ''
+      bio: cleanDescription(p.biography) || '',
+      imdb: (p.external_ids || {}).imdb || '',
+      tmdb: (p.external_ids || {}).tmdb || '',
+      today: new Date().toISOString().slice(0, 10)
     }));
     fillPersonProjects(p, token);
   }
@@ -3408,6 +3522,40 @@
       location.hash = '#/search?q=' + encodeURIComponent(el.dataset.name) + '&mode=actors';
     } else if (action === 'trailer') {
       window.nitrate.openExternal(el.dataset.href);
+    } else if (action === 'external') {
+      const href = el.dataset.href || '';
+      if (/^https?:\/\//i.test(href)) window.nitrate.openExternal(href);
+    } else if (action === 'scroll-to') {
+      document.getElementById(el.dataset.target || '')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (action === 'bio-toggle') {
+      const bio = document.getElementById('person-bio');
+      if (!bio) return;
+      const open = bio.classList.toggle('is-open');
+      bio.classList.toggle('is-clamped', !open);
+      const label = el.querySelector('span');
+      if (label) label.textContent = open ? 'Свернуть' : 'Читать полностью';
+      const chevron = el.querySelector('.icon');
+      if (chevron) chevron.style.transform = open ? 'rotate(180deg)' : '';
+      el.setAttribute('aria-expanded', open ? 'true' : 'false');
+    } else if (action === 'person-filter') {
+      const kind = el.dataset.kind || 'all';
+      const group = el.closest('#person-filter');
+      if (group) group.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('active', chip === el));
+      const grid = document.getElementById('person-projects');
+      if (!grid) return;
+      const cards = [...grid.querySelectorAll('.card[data-type]')];
+      let shown = 0;
+      for (const item of cards) {
+        const match = projectKindMatch(Number(item.dataset.type) || 0, kind);
+        item.hidden = !match;
+        if (match) shown += 1;
+      }
+      const sub = document.getElementById('person-projects-sub');
+      if (sub) {
+        sub.textContent = kind === 'all'
+          ? (sub.dataset.all || '')
+          : `Показано ${shown} из ${cards.length}`;
+      }
     }
   });
 

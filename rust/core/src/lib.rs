@@ -12,6 +12,7 @@ pub mod color;
 pub mod format;
 pub mod panel;
 pub mod pages;
+pub mod person;
 pub mod player_rules;
 pub mod portrait;
 pub mod state_rules;

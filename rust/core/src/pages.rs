@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 
-use crate::format::{card_sub, history_sub, plural, type_word};
+use crate::format::{card_sub, history_sub, type_word};
 use crate::panel::{attr, esc, text, truthy};
 use crate::state_rules::{js_string, progress_percent};
 
@@ -501,76 +501,6 @@ pub fn library_page(input: &Value) -> String {
             chip("favorites", "Избранное", favorites.len()),
             chip("history", "История", history.len())
         )
-    )
-}
-
-/* ---------------------------------------------------------------- person */
-
-/// `renderPerson`: portrait, meta pills and the projects grid placeholder.
-pub fn person_page(input: &Value) -> String {
-    let name = text(input.get("name"));
-    let photo = text(input.get("photo"));
-    let total = input.get("total").cloned().unwrap_or(Value::Null);
-    let mut pills = String::new();
-    for key in ["birthday", "place_of_birth"] {
-        if truthy(input.get(key)) {
-            pills.push_str(&format!(
-                "<span class=\"meta-pill\">{}</span>",
-                esc(&text(input.get(key)))
-            ));
-        }
-    }
-    let roles = input
-        .get("roles")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().map(|value| text(Some(value))).collect::<Vec<String>>())
-        .unwrap_or_default();
-    if !roles.is_empty() {
-        pills.push_str(&format!(
-            "<span class=\"meta-pill\">{}</span>",
-            esc(&roles.join(", "))
-        ));
-    }
-    if truthy(Some(&total)) {
-        pills.push_str(&format!(
-            "<span class=\"meta-pill\">{} работ в базе</span>",
-            esc(&text(Some(&total)))
-        ));
-    }
-    let bio = text(input.get("bio"));
-    let bio = if bio.is_empty() {
-        String::from("Биография пока недоступна.")
-    } else {
-        bio
-    };
-    let skeleton = "<div class=\"skeleton\" style=\"aspect-ratio:2/3;border-radius:12px\"></div>";
-
-    format!(
-        "<div class=\"page\"><div class=\"title-hero\" style=\"min-height:0;padding:0 0 26px\">\
-<div class=\"title-hero-inner\" style=\"align-items:flex-start\">{poster}\
-<div class=\"title-info\"><h1 class=\"title-name\">{name}</h1><div class=\"meta-row\">{pills}</div>\
-<div class=\"title-desc\">{bio}</div></div></div></div>\
-<section class=\"row-block person-projects\"><div class=\"section-head\">\
-<div class=\"section-title\">Проекты</div><div class=\"page-sub\">{works}</div></div>\
-<div class=\"grid\" id=\"person-projects\">{skeleton}</div></section></div>",
-        poster = poster(&photo, &name, "person-photo"),
-        name = esc(&name),
-        bio = esc(&bio),
-        works = if truthy(Some(&total)) {
-            format!(
-                "{} {} в базе",
-                esc(&text(Some(&total))),
-                plural(
-                    total.as_f64().unwrap_or(0.0),
-                    "работа",
-                    "работы",
-                    "работ"
-                )
-            )
-        } else {
-            String::new()
-        },
-        skeleton = skeleton.repeat(6)
     )
 }
 
@@ -1081,25 +1011,6 @@ mod tests {
         let filled = library_page(&json!({ "active": "history", "history": [{ "id": 1, "title": "A" }] }));
         assert!(filled.contains("data-action=\"clear-history\""));
         assert!(filled.contains("data-action=\"forget-history\""));
-    }
-
-    #[test]
-    fn the_person_page_fills_the_bio_and_the_project_grid() {
-        let html = person_page(&json!({
-            "name": "Джон де Ланси",
-            "photo": "https://x/p.jpg",
-            "birthday": "1948-03-05",
-            "roles": ["Актёр", "Режиссёр"],
-            "total": 21,
-            "bio": "Играл Ку."
-        }));
-        assert!(html.contains("<h1 class=\"title-name\">Джон де Ланси</h1>"));
-        assert!(html.contains("<span class=\"meta-pill\">1948-03-05</span>"));
-        assert!(html.contains("<span class=\"meta-pill\">Актёр, Режиссёр</span>"));
-        assert!(html.contains("<span class=\"meta-pill\">21 работ в базе</span>"));
-        assert!(html.contains("21 работа в базе"));
-        assert_eq!(html.matches("aspect-ratio:2/3").count(), 6);
-        assert!(html.contains("Играл Ку."));
     }
 
     #[test]

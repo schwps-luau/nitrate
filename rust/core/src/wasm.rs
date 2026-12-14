@@ -493,7 +493,7 @@ fn dispatch(op: &str, payload: &Value) -> Option<Value> {
         "skeleton_grid" => json!(crate::pages::skeleton_grid()),
         "home_page" => json!(crate::pages::home_page(payload)),
         "library_page" => json!(crate::pages::library_page(payload)),
-        "person_page" => json!(crate::pages::person_page(payload)),
+        "person_page" => json!(crate::person::person_page(payload)),
         "settings_page" => json!(crate::pages::settings_page(payload)),
         "nav_rows" => json!(crate::pages::nav_rows(
             payload.get("s").unwrap_or(&Value::Null)
