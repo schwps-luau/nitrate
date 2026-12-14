@@ -1224,6 +1224,50 @@ await check('В ролях на странице фильма — те же ка
   return `${r.total} карточек, портрет 3:4, → ${r.hash}`;
 });
 
+await check('«Лучшее» листается по горизонтали', async () => {
+  const r = await ev(`(async () => {
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    location.hash = '#/person/13679';
+    for (let i = 0; i < 120 && !document.querySelector('#person-best .card'); i++) await sleep(200);
+    const best = document.querySelector('#person-best');
+    const scroll = best && best.querySelector('.row-scroll');
+    if (!scroll) return { error: 'нет полки «Лучшее»' };
+    const wrap = scroll.parentElement;
+    const next = wrap.querySelector('.row-nav.next');
+    const cards = [...scroll.querySelectorAll('.card')];
+    const tops = cards.map((c) => Math.round(c.getBoundingClientRect().top));
+    const view = document.getElementById('view');
+    const pageBefore = view.scrollTop;
+    const leftBefore = scroll.scrollLeft;
+    const max = scroll.scrollWidth - scroll.clientWidth;
+    if (!next) return { error: 'у полки нет стрелки', wrapped: wrap.classList.contains('row-wrap') };
+    next.click();
+    await sleep(700);
+    const last = cards[cards.length - 1].getBoundingClientRect();
+    const box = scroll.getBoundingClientRect();
+    return {
+      error: null,
+      cards: cards.length,
+      wrapped: wrap.classList.contains('row-wrap'),
+      singleRow: tops.every((top) => top === tops[0]),
+      overflow: max > 20,
+      leftBefore, leftAfter: Math.round(scroll.scrollLeft), max: Math.round(max),
+      lastVisible: last.right <= box.right + 1 && last.bottom <= box.bottom + 1,
+      pageBefore, pageAfter: view.scrollTop
+    };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.wrapped, 'полка не в .row-wrap');
+  assert(r.cards >= 3, 'карточек «Лучшее»: ' + r.cards);
+  assert(r.singleRow, 'карточки идут не одной строкой');
+  assert(r.overflow, 'полка не переполнена по горизонтали — нечего листать');
+  assert(r.leftAfter > r.leftBefore + 100, `стрелка не пролистала: ${r.leftBefore} → ${r.leftAfter}`);
+  assert(r.leftAfter >= r.max - 2, `полка не доехала до конца: ${r.leftAfter} из ${r.max}`);
+  assert(r.lastVisible, 'последняя карточка осталась за краем');
+  assert(r.pageAfter === r.pageBefore, `полка дёрнула страницу по вертикали: ${r.pageBefore} → ${r.pageAfter}`);
+  return `${r.cards} карточек, ${r.leftBefore}→${r.leftAfter} из ${r.max}, страница на месте`;
+});
+
 await check('нет ошибок в консоли', async () => {
   const errs = await ev(`JSON.stringify(window.__smokeErrors || [])`);
   const list = JSON.parse(errs);
