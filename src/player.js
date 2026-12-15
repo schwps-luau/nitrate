@@ -1659,8 +1659,11 @@
         settings[key] = value;
         applySubtitleStyle();
         const out = panelBody.querySelector('#sub-' + key + '-val');
-        const fmt = SUB_FMT[key];
-        if (out && fmt) out.textContent = fmt(value);
+        /* Format in the same place the initial markup does. A local SUB_FMT
+           table used to live in `renderSubsTab`; the Rust panel port kept the
+           reference but dropped the definition, so every move threw before
+           the readout and the debounced save. */
+        if (out) out.textContent = core.subText(key, value);
         persistSubSoon({ [key]: value });
       };
     });
