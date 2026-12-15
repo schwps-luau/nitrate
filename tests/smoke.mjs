@@ -828,6 +828,78 @@ await check('караоке-заполнение управляет ширино
   return `fill 50% → ${(r.ratio * 100).toFixed(1)}% ширины`;
 });
 
+await check('слайдеры субтитров обновляют значение справа', async () => {
+  const r = JSON.parse(await ev(`(async () => {
+    await window.NitratePlayer.open({
+      id: 'sub-range', title: 'Менталист', originName: '', poster: '', year: 2008, type: 3, cast: [],
+      playlist: { title: 'Менталист', video_domains: [], seasons: [{ season: 6, episodes: [
+        { episode: 12, episode_label: '12', title: 'The Golden Hammer', duration: 2400, streams: {} }
+      ] }] },
+      season: 6, episode: 12, position: 0
+    }).catch(() => {});
+    for (let i = 0; i < 40 && !window.NitratePlayer.isOpen(); i++) {
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    document.getElementById('btn-settings').click();
+    await new Promise((res) => setTimeout(res, 250));
+    const tab = document.querySelector('.panel-tab[data-tab="subs"]');
+    if (!tab) return JSON.stringify({ error: 'нет вкладки «Субтитры»' });
+    tab.click();
+    await new Promise((res) => setTimeout(res, 250));
+    const sliders = [...document.querySelectorAll('[data-subrange]')];
+    if (!sliders.length) return JSON.stringify({ error: 'нет слайдеров' });
+    const errorsBefore = (window.__smokeErrors || []).length;
+    const rows = [];
+    for (const input of sliders) {
+      const key = input.dataset.subrange;
+      const out = document.getElementById('sub-' + key + '-val');
+      const before = out ? out.textContent : '';
+      const min = Number(input.min);
+      const max = Number(input.max);
+      const value = Number(input.value) < max ? max : min;
+      input.value = String(value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((res) => setTimeout(res, 40));
+      rows.push({ key, before, after: out ? out.textContent : '', value });
+    }
+    await new Promise((res) => setTimeout(res, 350));
+    const persisted = window.NitrateStore.settings();
+    const errorsAfter = (window.__smokeErrors || []).length;
+    window.NitratePlayer.close();
+    await new Promise((res) => setTimeout(res, 200));
+    /* Leave no chips from the subtitle panel behind: later checks look at the
+       active chip in the catalogue and would match the hidden font chip. */
+    const panelLeft = document.querySelector('.panel-body');
+    if (panelLeft) panelLeft.innerHTML = '';
+    return JSON.stringify({
+      error: null, rows, errorsBefore, errorsAfter,
+      persisted: {
+        subtitleBg: persisted.subtitleBg,
+        subtitlePad: persisted.subtitlePad,
+        subtitleSize: persisted.subtitleSize,
+        subtitleDelay: persisted.subtitleDelay,
+        subtitleWeight: persisted.subtitleWeight,
+        subtitleSat: persisted.subtitleSat,
+        subtitleOutline: persisted.subtitleOutline,
+        subtitlePosPct: persisted.subtitlePosPct,
+        subtitleWidth: persisted.subtitleWidth,
+        subtitleLine: persisted.subtitleLine
+      }
+    });
+  })()`));
+  assert(!r.error, r.error || '');
+  assert(r.rows.length >= 6, 'слайдеров: ' + r.rows.length);
+  const stale = r.rows.filter((row) => !row.after || row.after === row.before);
+  assert(stale.length === 0, 'подпись не обновилась: ' + stale.map((row) => `${row.key}: ${row.before}`).join(', '));
+  assert(r.errorsAfter === r.errorsBefore, 'движение слайдера дало ошибку в консоли');
+  /* `persistSubSoon` debounces globally, so the last moved slider is the one
+     that lands; the label fix must not break that save path. */
+  const last = r.rows[r.rows.length - 1];
+  assert(Number(r.persisted[last.key]) === last.value,
+    `значение ${last.key} не сохранилось: ` + JSON.stringify(r.persisted));
+  return `${r.rows.length} слайдеров, ${r.rows.map((row) => row.key + '→' + row.after).join(', ')}`;
+});
+
 await check('компактное окно: поверх всех, оси независимы, пин работает', async () => {
   const r = await ev(`(async () => {
     await window.NitratePlayer.open({
