@@ -232,6 +232,101 @@ await checkAsync('content requests fall back across API mirrors', async () => {
   assert.equal(seen[1].startsWith('https://two.test/search?params='), true);
 });
 
+await checkAsync('default API mirrors exclude Zona update hosts', async () => {
+  assert.deepEqual(zona.API_BASES, ['https://apirn1.mzona.net', 'https://apiwn1.mzona.net']);
+});
+
+await checkAsync('a 404 on one mirror rotates to the next live mirror', async () => {
+  const seen = [];
+  const client = zona.createZona({
+    bases: ['https://dead.test', 'https://live.test'],
+    fetchJson: async (url) => {
+      seen.push(url);
+      if (url.startsWith('https://dead.test')) return fakeRes(404, '<html>404 Not Found</html>');
+      return fakeRes(200, { data: [{ _type: 'Movie', id: 1, name: { ru: 'Фильм' }, year: 2020 }] });
+    }
+  });
+  const res = await client.search({ query: 'Фильм', token: 'tok' });
+  assert.equal(res.items.length, 1);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].startsWith('https://dead.test/search?params='), true);
+  assert.equal(seen[1].startsWith('https://live.test/search?params='), true);
+});
+
+await checkAsync('all mirrors failing with 404 surfaces the 404 error', async () => {
+  const seen = [];
+  const client = zona.createZona({
+    bases: ['https://one.test', 'https://two.test'],
+    fetchJson: async (url) => {
+      seen.push(url);
+      return fakeRes(404, '<html>404 Not Found</html>');
+    }
+  });
+  await assert.rejects(() => client.home({ token: 'tok' }), /Сервер Zona ответил ошибкой 404/);
+  assert.equal(seen.length, 4);
+});
+
+await checkAsync('a full round of 5xx responses is retried before giving up', async () => {
+  let calls = 0;
+  const client = zona.createZona({
+    bases: ['https://one.test', 'https://two.test'],
+    fetchJson: async () => {
+      calls += 1;
+      return calls <= 2 ? fakeRes(503, 'unavailable') : fakeRes(200, { items: [{ id: '1', name: { ru: 'Подборка' }, entityIds: ['7'] }] });
+    }
+  });
+  const res = await client.collection({ token: 'tok' });
+  assert.equal(res.items.length, 1);
+  assert.equal(calls, 3);
+});
+
+await checkAsync('home requests share one in-flight cap', async () => {
+  let active = 0;
+  let peak = 0;
+  let titleCalls = 0;
+  const client = zona.createZona({
+    bases: ['https://api.test'],
+    maxInFlight: 3,
+    fetchJson: async (url) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active -= 1;
+      const params = JSON.parse(decodeURIComponent(new URL(url).searchParams.get('params')));
+      if (url.includes('/getUiCollectionPage')) {
+        return fakeRes(200, { items: [{ id: 'row1', name: { original: 'Подборка' }, entityIds: ['1', '2', '3', '4', '5'] }] });
+      }
+      titleCalls += 1;
+      return fakeRes(200, { data: [{ _type: 'Movie', id: String(params.id), name: { ru: 'Фильм ' + params.id }, year: 2020 }] });
+    }
+  });
+  const res = await client.home({ token: 'tok', limit: 5 });
+  assert.equal(res.rows.length, 1);
+  assert.equal(res.rows[0].items.length, 5);
+  assert.equal(peak, 3);
+  assert.equal(titleCalls, 5);
+});
+
+await checkAsync('home reuses cached Lite cards on revisit', async () => {
+  let titleCalls = 0;
+  const client = zona.createZona({
+    bases: ['https://api.test'],
+    fetchJson: async (url) => {
+      if (url.includes('/getUiCollectionPage')) {
+        return fakeRes(200, { items: [{ id: 'row1', name: { original: 'Подборка' }, entityIds: ['7', '8'] }] });
+      }
+      titleCalls += 1;
+      const params = JSON.parse(decodeURIComponent(new URL(url).searchParams.get('params')));
+      return fakeRes(200, { data: [{ _type: 'Movie', id: String(params.id), name: { ru: 'Фильм ' + params.id }, year: 2020 }] });
+    }
+  });
+  const first = await client.home({ token: 'tok', limit: 2 });
+  const second = await client.home({ token: 'tok', limit: 2 });
+  assert.equal(first.rows[0].items.length, 2);
+  assert.deepEqual(second.rows[0].items.map((it) => it.id), ['7', '8']);
+  assert.equal(titleCalls, 2);
+});
+
 await checkAsync('auth errors do not rotate through mirrors', async () => {
   const seen = [];
   const client = zona.createZona({

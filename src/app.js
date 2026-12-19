@@ -4692,8 +4692,12 @@
     window.addEventListener('hashchange', route);
     route();
     /* The curated shelf needs ~60 catalogue lookups the first time. Resolve
-       them in the background so the «Шедевр» tab opens already full. */
-    setTimeout(() => { masterpieceItems().catch(() => {}); }, 2500);
+       them in the background so the «Шедевр» tab opens already full. The
+       shelf is built from Lift search results and is hidden for Zona, so
+       prebuilding it on Zona would only flood the Zona API at startup. */
+    if (!(window.NitrateProvider && window.NitrateProvider.isZona())) {
+      setTimeout(() => { masterpieceItems().catch(() => {}); }, 2500);
+    }
   }
 
   boot();

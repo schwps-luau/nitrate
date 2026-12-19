@@ -233,7 +233,13 @@ function connectAny(ips, port) {
           reject(new Error('all addresses failed'));
         }
       };
-      socket.setTimeout(1500, fail);
+      /* Media CDNs and the API hosts can sit behind slow routes: a TCP
+         handshake to Zona here currently takes 3-4 s. The old 1.5 s cap made
+         the proxy answer 502 before the socket could connect, so every
+         net.fetch (API included) failed with ERR_TUNNEL_CONNECTION_FAILED.
+         A slow-but-working address must be allowed to finish; racing still
+         picks whichever address connects first. */
+      socket.setTimeout(10000, fail);
       socket.once('connect', () => {
         if (settled || dead) { socket.destroy(); return; }
         settled = true;

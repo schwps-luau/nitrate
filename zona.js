@@ -11,11 +11,12 @@
 const crypto = require('node:crypto');
 
 const SYNC_BASE = 'https://sync.zonasearch.com';
+/* Zona's HostsConfig only lists apirn1/apiwn1 as API mirrors; apir0/apiw0
+   are update hosts and answer every API route with 404. Falling back to them
+   turned a transient primary error into a misleading 404. */
 const API_BASES = [
-  'https://apiwn1.mzona.net',
   'https://apirn1.mzona.net',
-  'https://apiw0.mzona.net',
-  'https://apir0.mzona.net'
+  'https://apiwn1.mzona.net'
 ];
 const STREAM_HOSTS = [
   'https://vsr01.zonasearch.com',
@@ -507,6 +508,28 @@ function createZona(options = {}) {
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
   const titleCache = new Map();
   const TITLE_TTL = 10 * 60 * 1000;
+  /* Home renders several rows at once; each row maps 8 titles in parallel.
+     Uncapped that is 32-48 simultaneous requests, which makes Zona's API
+     queue responses past the per-request timeout. Keep one shared cap. */
+  const MAX_IN_FLIGHT = Number.isInteger(options.maxInFlight) && options.maxInFlight > 0
+    ? options.maxInFlight
+    : 12;
+  let inFlight = 0;
+  const slotWaiters = [];
+
+  function acquireSlot() {
+    if (inFlight < MAX_IN_FLIGHT) {
+      inFlight += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => slotWaiters.push(resolve));
+  }
+
+  function releaseSlot() {
+    const next = slotWaiters.shift();
+    if (next) next();
+    else inFlight -= 1;
+  }
 
   async function call(run, timeoutMs = 15000) {
     const controller = new AbortController();
@@ -524,13 +547,20 @@ function createZona(options = {}) {
   }
 
   async function fetchJson(url, request) {
-    return call((signal) => fetcher(url, {
-      method: request.method || 'GET',
-      body: request.body,
-      headers: { 'User-Agent': ZONA_UA, Accept: 'application/json', ...(request.headers || {}) },
-      signal,
-      timeoutMs: request.timeoutMs || 15000
-    }), request.timeoutMs || 15000);
+    /* Queue before call() starts its timeout, so time in the queue does not
+       eat the request's own time budget. */
+    await acquireSlot();
+    try {
+      return await call((signal) => fetcher(url, {
+        method: request.method || 'GET',
+        body: request.body,
+        headers: { 'User-Agent': ZONA_UA, Accept: 'application/json', ...(request.headers || {}) },
+        signal,
+        timeoutMs: request.timeoutMs || 15000
+      }), request.timeoutMs || 15000);
+    } finally {
+      releaseSlot();
+    }
   }
 
   function errorFrom(res, fallback) {
@@ -571,32 +601,42 @@ function createZona(options = {}) {
     return { accessToken, user: { ...user, email: cleanText(input.email) } };
   }
 
+  const API_ROUNDS = 2;
+  const ROUND_RETRY_DELAY_MS = 150;
+  const final4xx = (status) => status >= 400 && status < 500 && status !== 404 && status !== 408 && status !== 429;
+
   async function apiGet(path, params, auth) {
     let lastError = null;
-    for (let i = 0; i < bases.length; i += 1) {
-      const base = bases[i];
-      const url = withParams(base, path, params);
-      const headers = auth && auth.token ? { Authorization: 'Bearer ' + auth.token } : {};
-      try {
-        const res = await fetchJson(url, { method: 'GET', headers, timeoutMs: 12000 });
-        if (res && res.ok) {
-          let data = res.data;
-          if (typeof data === 'string') {
-            try { data = JSON.parse(data); } catch { lastError = new ZonaError('Сервер Zona вернул не JSON', res.status, data); continue; }
+    for (let round = 0; round < API_ROUNDS; round += 1) {
+      for (let i = 0; i < bases.length; i += 1) {
+        const base = bases[i];
+        const url = withParams(base, path, params);
+        const headers = auth && auth.token ? { Authorization: 'Bearer ' + auth.token } : {};
+        try {
+          const res = await fetchJson(url, { method: 'GET', headers, timeoutMs: 12000 });
+          if (res && res.ok) {
+            let data = res.data;
+            if (typeof data === 'string') {
+              try { data = JSON.parse(data); } catch { lastError = new ZonaError('Сервер Zona вернул не JSON', res.status, data); continue; }
+            }
+            if (data && typeof data === 'object' && data.error && !Array.isArray(data.data)) {
+              throw errorFrom(res);
+            }
+            return { data, base, status: res.status };
           }
-          if (data && typeof data === 'object' && data.error && !Array.isArray(data.data)) {
-            throw errorFrom(res);
-          }
-          return { data, base, status: res.status };
+          const status = res && Number(res.status) || 0;
+          const failure = errorFrom(res);
+          /* Auth and request errors are final; 404 may just be one stale
+             mirror not knowing the route, so keep it in the rotation. */
+          if (final4xx(status)) throw failure;
+          lastError = failure;
+        } catch (error) {
+          if (error instanceof ZonaError && final4xx(error.status)) throw error;
+          lastError = error instanceof ZonaError ? error : new ZonaError(friendlyZonaError(null, 0), 0);
         }
-        const status = res && Number(res.status) || 0;
-        const failure = errorFrom(res);
-        /* Auth and request errors are final; server/network problems move to the mirror. */
-        if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw failure;
-        lastError = failure;
-      } catch (error) {
-        if (error instanceof ZonaError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) throw error;
-        lastError = error instanceof ZonaError ? error : new ZonaError(friendlyZonaError(null, 0), 0);
+      }
+      if (round + 1 < API_ROUNDS) {
+        await new Promise((resolve) => setTimeout(resolve, ROUND_RETRY_DELAY_MS));
       }
     }
     throw lastError || new ZonaError('Сервер Zona недоступен', 0);
@@ -607,31 +647,31 @@ function createZona(options = {}) {
     return { items: mapUiCollection(data), raw: data };
   }
 
-  function cacheGet(id) {
+  function cacheRead(map, id) {
     const key = String(id);
-    const hit = titleCache.get(key);
+    const hit = map.get(key);
     if (!hit) return null;
-    if (now() - hit.at > TITLE_TTL) { titleCache.delete(key); return null; }
-    return hit.entity;
+    if (now() - hit.at > TITLE_TTL) { map.delete(key); return null; }
+    return hit.value;
   }
 
-  function cacheSet(id, entity) {
-    if (titleCache.size > 400) titleCache.clear();
-    titleCache.set(String(id), { at: now(), entity });
-    return entity;
+  function cacheWrite(map, id, value) {
+    if (map.size > 400) map.clear();
+    map.set(String(id), { at: now(), value });
+    return value;
   }
 
   async function titleRaw(id, occupancy = 'Full', auth = {}) {
     const key = String(id == null ? '' : id);
     if (!key) throw new ZonaError('Не указан идентификатор фильма', 0);
     if (occupancy === 'Full') {
-      const cached = cacheGet(key);
+      const cached = cacheRead(titleCache, key);
       if (cached) return cached;
     }
     const { data } = await apiGet('/getMovieOrSerialById', buildTitleParams(key, occupancy), auth);
     const entity = Array.isArray(data && data.data) ? data.data[0] : (data && data.data && typeof data.data === 'object' ? data.data : (Array.isArray(data) ? data[0] : null));
     if (!entity || typeof entity !== 'object') throw new ZonaError('Фильм не найден в Zona', 404);
-    if (occupancy === 'Full') cacheSet(key, entity);
+    if (occupancy === 'Full') cacheWrite(titleCache, key, entity);
     return entity;
   }
 
@@ -642,6 +682,8 @@ function createZona(options = {}) {
     return info;
   }
 
+  const cardCache = new Map();
+
   async function mapIdsToCards(ids, auth) {
     const list = Array.isArray(ids) ? ids.map(String).filter(Boolean) : [];
     const out = new Array(list.length).fill(null);
@@ -649,9 +691,14 @@ function createZona(options = {}) {
     const worker = async () => {
       while (cursor < list.length) {
         const i = cursor++;
+        const cached = cacheRead(cardCache, list[i]);
+        if (cached) { out[i] = cached; continue; }
         try {
           const entity = await titleRaw(list[i], 'Lite', auth).catch(() => titleRaw(list[i], 'Full', auth));
-          out[i] = mapCard(entity);
+          const card = mapCard(entity);
+          /* Home and catalog ask for the same Lite cards on every visit;
+             cache them like full titles so revisiting a page is instant. */
+          out[i] = card ? cacheWrite(cardCache, list[i], card) : null;
         } catch {
           out[i] = null;
         }
