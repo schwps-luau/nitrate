@@ -230,10 +230,14 @@ fn continue_card(entry: &Value) -> String {
     let poster_url = text(entry.get("poster"));
     let pct = progress_percent(entry);
     let episode = text(entry.get("episode"));
+    let display_episode = match text(entry.get("displayEpisode")) {
+        value if value.is_empty() => episode.clone(),
+        value => value,
+    };
     let episode_title = text(entry.get("episodeTitle"));
     let mut parts = Vec::new();
-    if !episode.is_empty() {
-        parts.push(format!("Серия {episode}"));
+    if !display_episode.is_empty() {
+        parts.push(format!("Серия {display_episode}"));
     }
     if !episode_title.is_empty() {
         parts.push(episode_title.clone());
@@ -392,6 +396,11 @@ fn library_continue_card(entry: &Value) -> String {
     let poster_url = text(entry.get("poster"));
     let pct = progress_percent(entry);
     let season = text(entry.get("season"));
+    let episode = text(entry.get("episode"));
+    let shown_episode = match text(entry.get("displayEpisode")) {
+        value if value.is_empty() => episode,
+        value => value,
+    };
     let episode_title = text(entry.get("episodeTitle"));
     format!(
         "<div class=\"card\" role=\"button\" tabindex=\"0\" data-action=\"open\" data-id=\"{id}\">\
@@ -407,7 +416,7 @@ title=\"Убрать из продолжения\" aria-label=\"Убрать и�
             format!(
                 "<span class=\"card-badge\">S{} E{}</span>",
                 esc(&season),
-                esc(&text(entry.get("episode")))
+                esc(&shown_episode)
             )
         },
         bar = bar(pct),
@@ -747,6 +756,11 @@ autocomplete=\"current-password\">\
     } else {
         "switch on"
     };
+    let discord_switch = if matches!(settings.get("discordRpc"), Some(Value::Bool(false))) {
+        "switch"
+    } else {
+        "switch on"
+    };
     let remove_avatar = if has_avatar { "" } else { "hidden" };
 
     format!(
@@ -824,6 +838,9 @@ style=\"width:100%\"></div></div>\
 <div class=\"setting-row\"><div><div class=\"setting-label\">Автопереход к следующей серии</div>\
 <div class=\"setting-value\">Включать следующую серию после окончания</div></div>\
 <button class=\"{auto}\" data-toggle=\"autoNext\"></button></div>\
+<div class=\"setting-row\"><div><div class=\"setting-label\">Discord Rich Presence</div>\
+<div class=\"setting-value\">Показывать в профиле Discord, что вы смотрите</div></div>\
+<button class=\"{discord}\" data-toggle=\"discordRpc\"></button></div>\
 <div class=\"setting-row\"><div><div class=\"setting-label\">Качество по умолчанию</div></div>\
 {quality}</div>\
 <div class=\"setting-row\"><div><div class=\"setting-label\">Шаг перемотки</div></div>\
@@ -871,6 +888,7 @@ style=\"width:100%\"></div></div>\
         nav_rows = nav_rows(&settings),
         dash = dash_switch,
         auto = auto_switch,
+        discord = discord_switch,
         quality = dd_select(&json!({
             "id": "set-quality",
             "value": settings.get("quality").cloned().unwrap_or(Value::Null),
@@ -1040,6 +1058,24 @@ mod tests {
         assert!(html.contains("версия 0.5.29 · Electron 33.0.0"));
         assert!(html.contains("<button class=\"switch on\" data-toggle=\"preferDash\">"));
         assert!(html.contains("<button class=\"switch on\" data-toggle=\"autoNext\">"));
+        assert!(html.contains("<button class=\"switch on\" data-toggle=\"discordRpc\">"));
+        let disabled = settings_page(&json!({ "s": { "discordRpc": false }, "info": {}, "flash": "", "official": null, "acc": null }));
+        assert!(disabled.contains("<button class=\"switch\" data-toggle=\"discordRpc\">"));
+    }
+
+    #[test]
+    fn continue_cards_show_canonical_episode_and_keep_raw_identity() {
+        let entry = json!({
+            "id": "83906", "title": "Декстер: Воскрешение", "poster": "", "year": 2025, "type": 3,
+            "season": 2, "episode": 3, "displayEpisode": "2", "episodeTitle": "Fallen",
+            "position": 10, "duration": 100
+        });
+        let card = continue_card(&entry);
+        assert!(card.contains("data-cont-episode=\"3\""), "raw episode stays the progress key: {card}");
+        assert!(card.contains("Серия 2 · Fallen"), "canonical episode is shown: {card}");
+        let library = library_continue_card(&entry);
+        assert!(library.contains("S2 E2"), "library badge follows canonical numbering: {library}");
+        assert!(library.contains("Fallen"));
     }
 
     #[test]

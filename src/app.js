@@ -16,6 +16,7 @@
     preferDash: false,
     quality: 'auto',
     autoNext: true,
+    discordRpc: true,
     seekStep: 10,
     volume: 1,
     muted: false,
@@ -155,11 +156,39 @@
     return core.episodeDisplayName(raw, String(label));
   }
 
-  const EP_TITLE_CACHE_KEY = 'nitrate.episodeTitles.v1';
+  const EP_TITLE_CACHE_KEY = 'nitrate.episodeTitles.v2';
   let episodeTitleCache = {};
   try {
     episodeTitleCache = JSON.parse(localStorage.getItem(EP_TITLE_CACHE_KEY) || '{}') || {};
   } catch { episodeTitleCache = {}; }
+
+  const epMeta = window.NitrateEpisodeMeta || null;
+
+  function overlayPlaylist(playlist, info) {
+    return epMeta && playlist ? epMeta.overlay(playlist, info) : playlist;
+  }
+
+  function shownEpisode(info, season, episode) {
+    const canon = epMeta ? epMeta.canonical(info || {}, season, episode) : null;
+    return canon ? canon.episode : String(episode ?? '');
+  }
+
+  /* Saved progress keeps the raw API episode as its key; only the visible
+     title (and the display number computed above) follows the canonical list. */
+  function migrateStoredEpisodeTitles() {
+    if (!epMeta || !state.progress) return false;
+    let changed = false;
+    for (const entry of Object.values(state.progress)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const view = epMeta.progressView(entry);
+      if (!view) continue;
+      if (entry.episodeTitle !== view.title) {
+        entry.episodeTitle = view.title;
+        changed = true;
+      }
+    }
+    return changed;
+  }
 
   function rememberEpisodeTitle(id, season, episode, title) {
     if (!title || /^Серия\s+\d+/i.test(title)) return;
@@ -174,7 +203,8 @@
      one playlist request per title, then remember it locally. */
   async function hydrateContinueTitles() {
     const myView = view;
-    const cards = [...view.querySelectorAll('[data-continue]')].filter((card) => !card.dataset.contTitle);
+    const isGenericTitle = (value) => !value || /^Серия(?:\s+\d+)?$/i.test(String(value).trim());
+    const cards = [...view.querySelectorAll('[data-continue]')].filter((card) => isGenericTitle(card.dataset.contTitle));
     if (!cards.length) return;
     const byId = new Map();
     for (const card of cards) {
@@ -186,29 +216,30 @@
       if (cached) {
         card.dataset.contTitle = cached;
         const sub = card.querySelector('[data-cont-sub]');
-        if (sub) sub.textContent = 'Серия ' + episode + ' · ' + cached;
+        if (sub) sub.textContent = 'Серия ' + shownEpisode({ id }, season, episode) + ' · ' + cached;
         continue;
       }
       if (!byId.has(id)) byId.set(id, []);
       byId.get(id).push({ card, season, episode });
     }
     await Promise.all([...byId.entries()].map(async ([id, rows]) => {
-      const playlist = await api('/playlist?id=' + encodeURIComponent(id)).catch(() => null);
+      const playlist = overlayPlaylist(await api('/playlist?id=' + encodeURIComponent(id)).catch(() => null), { id });
       if (view !== myView || !playlist || !Array.isArray(playlist.seasons)) return;
       for (const row of rows) {
         const season = playlist.seasons.find((s) => Number(s.season) === row.season);
         const ep = season && (season.episodes || []).find((e) => Number(e.episode) === row.episode);
         if (!ep) continue;
-        const title = episodeDisplayName(ep.name || ep.title || '', row.episode);
+        const label = ep.episode_label || ep.episode;
+        const title = episodeDisplayName(ep.name || ep.title || '', label);
         if (!title || /^Серия\s+\d+/i.test(title)) continue;
         row.card.dataset.contTitle = title;
         const sub = row.card.querySelector('[data-cont-sub]');
-        if (sub) sub.textContent = 'Серия ' + row.episode + ' · ' + title;
+        if (sub) sub.textContent = 'Серия ' + label + ' · ' + title;
         rememberEpisodeTitle(id, row.season, row.episode, title);
         let touched = false;
         for (const entry of Object.values(state.progress || {})) {
           if (entry && String(entry.id) === String(id) && Number(entry.season) === row.season &&
-              Number(entry.episode) === row.episode && !entry.episodeTitle) {
+              Number(entry.episode) === row.episode && isGenericTitle(entry.episodeTitle)) {
             entry.episodeTitle = title;
             touched = true;
           }
@@ -326,7 +357,13 @@
        freshest one is the resume point. Entries at 0:00 still count when the
        account says "you are on S5E7" — that is how the phone reports it. */
     continueWatching() {
-      return core.continueWatching(state, 20);
+      const list = core.continueWatching(state, 20);
+      if (!epMeta) return list;
+      return list.map((entry) => {
+        const view = epMeta.progressView(entry);
+        if (!view) return entry;
+        return { ...entry, displayEpisode: view.episode, episodeTitle: view.title };
+      });
     },
     forgetProgress(id) {
       const key = String(id);
@@ -1830,6 +1867,7 @@
       return;
     }
     if (token !== routeToken) return;
+    playlist = overlayPlaylist(playlist, info);
 
     Store.addHistory({ id: info.id, title: info.name, poster: info.poster, year: info.year, type: info.type });
 
@@ -1868,7 +1906,7 @@
 
     let watchLabel = 'Смотреть';
     if (isSeries) {
-      if (saved && saved.season) watchLabel = `Продолжить S${saved.season} E${saved.episode}`;
+      if (saved && saved.season) watchLabel = `Продолжить S${saved.season} E${shownEpisode(info, saved.season, saved.episode)}`;
       else {
         const first = playlist.seasons[0];
         watchLabel = `Смотреть S${first.season} E${(first.episodes[0] || {}).episode_label || '1'}`;
@@ -2034,7 +2072,11 @@
 
   function renderEpisodeCards(season, info) {
     if (!season) return '';
-    const eps = [...season.episodes].sort((a, b) => Number(a.episode) - Number(b.episode));
+    const eps = [...season.episodes].sort((a, b) => {
+      const ao = epMeta ? epMeta.displayOrder(a) : (Number(a.episode) || 0);
+      const bo = epMeta ? epMeta.displayOrder(b) : (Number(b.episode) || 0);
+      return ao - bo || (Number(a.episode) || 0) - (Number(b.episode) || 0);
+    });
     return eps.map((ep) => {
       const prog = Store.progressForEpisode(info.id, season.season, ep.episode);
       const position = Number(prog && prog.position) || 0;
@@ -3287,16 +3329,17 @@
         api('/playlist?id=' + encodeURIComponent(id)).catch(() => null)
       ]);
       const base = { id: info.id, title: info.name, originName: info.origin_name, poster: info.poster, year: info.year, type: info.type };
+      const pl = overlayPlaylist(playlist, info);
       /* The account is authoritative, but a slow server must not hold the
          player on a black screen. The title page has usually synced this title
          already, so a fresh local entry means there is nothing to wait for. */
       const local = Store.progressFor(info.id);
       /* Overlap the media handshake with the account round trip below. */
-      if (playlist && Array.isArray(playlist.seasons) && playlist.seasons.length) {
-        const warmEp = local && local.season ? findEpisode(playlist, local.season, local.episode) : null;
-        warmStream(playlist, warmEp ? warmEp.obj : (playlist.seasons[0].episodes[0] || null));
+      if (pl && Array.isArray(pl.seasons) && pl.seasons.length) {
+        const warmEp = local && local.season ? findEpisode(pl, local.season, local.episode) : null;
+        warmStream(pl, warmEp ? warmEp.obj : (pl.seasons[0].episodes[0] || null));
       } else {
-        warmStream(playlist, null);
+        warmStream(pl, null);
       }
       const fresh = local && Date.now() - (local.updatedAt || 0) < 60000;
       const remoteSaved = fresh ? null : await Promise.race([
@@ -3304,21 +3347,21 @@
         new Promise((resolve) => setTimeout(() => resolve(null), 1200))
       ]);
       const saved = remoteSaved || local;
-      const isSeries = !!(playlist && Array.isArray(playlist.seasons) && playlist.seasons.length);
+      const isSeries = !!(pl && Array.isArray(pl.seasons) && pl.seasons.length);
       if (isSeries) {
-        const first = playlist.seasons[0];
+        const first = pl.seasons[0];
         const useSaved = saved && saved.season;
         openPlayer({
           ...base,
           cast: rankCast((info.people && info.people.actors) || []),
-          playlist,
+          playlist: pl,
           season: useSaved ? saved.season : first.season,
           episode: useSaved ? saved.episode : (first.episodes[0] || {}).episode,
           position: useSaved ? saved.position : 0,
           ...trackPrefs(useSaved ? saved : null)
         });
       } else {
-        openPlayer({ ...base, cast: rankCast((info.people && info.people.actors) || []), playlist, position: saved && !saved.season ? saved.position : 0, ...trackPrefs(saved && !saved.season ? saved : null) });
+        openPlayer({ ...base, cast: rankCast((info.people && info.people.actors) || []), playlist: pl, position: saved && !saved.season ? saved.position : 0, ...trackPrefs(saved && !saved.season ? saved : null) });
       }
     } catch (err) {
       toastError('Не удалось открыть: ' + err.message);
@@ -4362,6 +4405,7 @@
         if (hideAt && at && at <= hideAt) return false;
         return true;
       });
+      if (migrateStoredEpisodeTitles()) saveState();
     } catch {
       /* defaults */
     }

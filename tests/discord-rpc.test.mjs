@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
-const { DiscordRpc, buildActivity, clipText, encodeFrame, OP, MAX_TEXT_BYTES } = require(path.join(ROOT, 'discord-rpc.js'));
+const { DiscordRpc, buildActivity, sanitizePresence, clipText, encodeFrame, OP, MAX_TEXT_BYTES } = require(path.join(ROOT, 'discord-rpc.js'));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let passed = 0;
@@ -81,6 +81,66 @@ await check('timestamps follow position, playback rate and pause state', async (
     at: now
   }, now);
   assert.equal(paused.timestamps, undefined, 'paused activity has no running bar');
+});
+
+await check('activity type and cover assets survive sanitization', async () => {
+  const now = 1_800_000_000_000;
+  const presence = sanitizePresence({
+    type: 3,
+    details: 'Dexter: Resurrection',
+    state: 'Season 2 · Episode 2 · Fallen',
+    playing: true,
+    position: 100,
+    duration: 3000,
+    rate: 1,
+    at: now,
+    assets: {
+      large_image: 'dexter_resurrection',
+      large_text: 'Dexter: Resurrection',
+      small_image: 'nitrate',
+      small_text: 'Nitrate'
+    }
+  });
+  assert.equal(presence.type, 3);
+  assert.equal(presence.assets.large_image, 'dexter_resurrection');
+  assert.equal(presence.assets.small_image, 'nitrate');
+
+  const activity = buildActivity({
+    type: 3,
+    details: 'Dexter: Resurrection',
+    state: 'Season 2 · Episode 2 · Fallen',
+    playing: false,
+    at: now,
+    assets: {
+      large_image: 'dexter_resurrection',
+      large_text: 'Dexter: Resurrection',
+      small_image: 'nitrate',
+      small_text: 'Nitrate'
+    }
+  }, now);
+  assert.equal(activity.type, 3);
+  assert.equal(activity.details, 'Dexter: Resurrection');
+  assert.equal(activity.assets.large_image, 'dexter_resurrection');
+  assert.equal(activity.assets.small_text, 'Nitrate');
+  assert.equal(activity.timestamps, undefined, 'paused activity has no timestamps');
+
+  /* Unknown activity types fall back to Playing, orphaned hover text and
+     empty asset images are dropped, and overlong text is clipped. */
+  const sanitized = sanitizePresence({
+    type: 99,
+    details: 'A title',
+    assets: {
+      large_text: 'no image',
+      small_image: 'nitrate',
+      small_text: 'Очень длинное описание '.repeat(20)
+    }
+  });
+  assert.equal(sanitized.type, 0);
+  assert.equal(sanitized.assets.large_image, undefined);
+  assert.equal(sanitized.assets.large_text, undefined);
+  assert.equal(sanitized.assets.small_image, 'nitrate');
+  assert.ok(Buffer.byteLength(sanitized.assets.small_text, 'utf8') <= MAX_TEXT_BYTES);
+  assert.equal(sanitizePresence({ details: '', type: 3 }), null);
 });
 
 await check('long Cyrillic text is clipped by UTF-8 bytes', async () => {

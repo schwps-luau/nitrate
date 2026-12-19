@@ -5,6 +5,8 @@
   /* Shared Rust core (`src/core.js`, built from `rust/core`). */
   const core = window.nitrateCore;
   if (!core) throw new Error('core: src/core-wasm.js did not load');
+  const epMeta = window.NitrateEpisodeMeta || null;
+  const presenceLib = window.NitratePresence || null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -200,6 +202,17 @@
     return core.findEpisode(playlist.seasons || [], at(season), at(episode));
   }
 
+  /* Season then canonical display number; raw episode stays the identity. */
+  function sortEpisodes(list) {
+    return list.slice().sort((a, b) => {
+      const seasonDiff = (Number(a.season) || 0) - (Number(b.season) || 0);
+      if (seasonDiff) return seasonDiff;
+      const ao = epMeta && a.obj ? epMeta.displayOrder(a.obj) : (Number(a.episode) || 0);
+      const bo = epMeta && b.obj ? epMeta.displayOrder(b.obj) : (Number(b.episode) || 0);
+      return ao - bo || (Number(a.episode) || 0) - (Number(b.episode) || 0);
+    });
+  }
+
   function episodeLabel(item) {
     if (!item) return '';
     const label = item.obj.episode_label;
@@ -314,11 +327,12 @@
         }
         pl = res.data;
       }
+      if (epMeta) pl = epMeta.overlay(pl, current.meta);
       current.playlist = pl;
       current.meta = { ...current.meta, title: pl.title || current.meta.title, playlistId: opts.id };
 
       if (Array.isArray(pl.seasons) && pl.seasons.length) {
-        seriesEpisodes = flatten(pl.seasons);
+        seriesEpisodes = sortEpisodes(flatten(pl.seasons));
         const chosen = findEpisode(pl, current.season, current.episode);
         /* findEpisode builds a fresh record, so indexOf never matches it.
            Match by season/episode instead, otherwise prev/next stay dead. */
@@ -1994,43 +2008,44 @@
      still lines up with the real playback position. */
   function presenceSnapshot() {
     if (player.hidden || !current) return null;
+    if (settings.discordRpc === false) return null;
     const meta = current.meta || {};
-    const details = String(meta.title || '').trim();
-    if (!details) return null;
     const isEpisode = !!(current.episodeObj || current.season != null || current.episode != null);
-    let state = '';
-    if (isEpisode) {
-      const item = current.episodeObj
-        ? { season: current.season, episode: current.episode, obj: current.episodeObj }
-        : null;
-      const label = item
-        ? episodeLabel(item)
-        : [
-          current.season != null ? 'Сезон ' + current.season : '',
-          current.episode != null ? 'Серия ' + current.episode : ''
-        ].filter(Boolean).join(' · ');
-      const rawTitle = item ? episodeTitle(item) : '';
-      const clean = rawTitle && !/сезон|серия/i.test(rawTitle) ? rawTitle : '';
-      state = [label, clean].filter(Boolean).join(' · ');
-    } else {
-      const kind = String(core.typeWord(meta) || '').trim();
-      const year = Number(meta.year) || 0;
-      state = [
-        kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : '',
-        year ? String(year) : ''
-      ].filter(Boolean).join(' · ');
-    }
+    const canon = isEpisode && epMeta ? epMeta.canonical(meta, current.season, current.episode) : null;
+    const item = current.episodeObj ? { season: current.season, episode: current.episode, obj: current.episodeObj } : null;
+    const rawTitle = item ? episodeTitle(item) : (canon ? canon.title : '');
+    const clean = rawTitle && !/сезон|серия/i.test(rawTitle) ? rawTitle : (canon ? canon.title : '');
+    let episode = current.episode;
+    if (canon) episode = canon.episode;
+    else if (current.episodeObj && epMeta) episode = epMeta.displayNumber(current.episodeObj);
+    const playing = !video.paused && !video.ended && !player.hidden;
     const duration = progressDuration(null);
     const position = Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
-    return {
-      details,
-      state,
-      playing: !video.paused && !video.ended && !player.hidden,
-      position,
-      duration,
-      rate: normalizeSpeed(video.playbackRate || settings.speed || 1),
-      at: Date.now()
-    };
+    const rate = normalizeSpeed(video.playbackRate || settings.speed || 1);
+    const at = Date.now();
+    if (presenceLib) {
+      return presenceLib.buildSnapshot({
+        enabled: true,
+        meta: { ...meta, originName: meta.originName || meta.origin_name || '' },
+        isEpisode,
+        season: current.season,
+        episode,
+        episodeTitle: clean,
+        typeWord: core.typeWord(meta),
+        year: meta.year,
+        playing,
+        position,
+        duration,
+        rate,
+        at
+      });
+    }
+    const details = String(meta.originName || meta.title || '').trim();
+    if (!details) return null;
+    const state = isEpisode
+      ? ['Season ' + current.season, 'Episode ' + episode, clean].filter(Boolean).join(' · ')
+      : [String(core.typeWord(meta) || ''), meta.year ? String(meta.year) : ''].filter(Boolean).join(' · ');
+    return { details, state, playing, position, duration, rate, at };
   }
 
   function syncPresence() {
@@ -2543,6 +2558,7 @@
       applySubtitleStyle();
       applyVideoFit();
       applyPlayerOpacity();
+      syncPresence();
     },
     debug: () => ({
       current: current ? { id: current.meta.id, season: current.season, episode: current.episode } : null,

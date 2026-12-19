@@ -20,6 +20,8 @@ const OP = {
 
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_TEXT_BYTES = 128;
+const MAX_ASSET_KEY = 256;
+const ACTIVITY_TYPES = new Set([0, 1, 2, 3, 4, 5]);
 
 /* Discord requires details/state to be 2..128 characters. Counting bytes
    (UTF-8) is the stricter interpretation and keeps Cyrillic titles safe. */
@@ -41,6 +43,32 @@ function clipText(value, maxBytes = MAX_TEXT_BYTES) {
   return (out.trimEnd() + ellipsis).trim();
 }
 
+function clipAssetKey(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, MAX_ASSET_KEY);
+}
+
+/* Rich Presence assets: uploaded application names or external URLs. Text
+   belongs to its image, so an orphaned hover string is dropped instead of
+   being rejected by Discord as a malformed asset. */
+function sanitizeAssets(input) {
+  if (!input || typeof input !== 'object') return null;
+  const assets = {};
+  const largeImage = clipAssetKey(input.large_image);
+  const smallImage = clipAssetKey(input.small_image);
+  if (largeImage) {
+    assets.large_image = largeImage;
+    const largeText = clipText(input.large_text);
+    if (largeText) assets.large_text = largeText;
+  }
+  if (smallImage) {
+    assets.small_image = smallImage;
+    const smallText = clipText(input.small_text);
+    if (smallText) assets.small_text = smallText;
+  }
+  return Object.keys(assets).length ? assets : null;
+}
+
 function sanitizePresence(input) {
   if (!input || typeof input !== 'object') return null;
   const details = clipText(input.details);
@@ -52,14 +80,18 @@ function sanitizePresence(input) {
   const position = Number(input.position);
   const duration = Number(input.duration);
   const rate = Number(input.rate);
+  const rawType = Number(input.type);
+  const type = Number.isInteger(rawType) && ACTIVITY_TYPES.has(rawType) ? rawType : 0;
   return {
+    type,
     details: hasDetails ? details : '',
     state: hasState ? state : '',
     playing: input.playing === true,
     position: Number.isFinite(position) && position > 0 ? position : 0,
     duration: Number.isFinite(duration) && duration > 1 ? duration : 0,
     rate: Number.isFinite(rate) && rate > 0 && rate <= 16 ? rate : 1,
-    at: Number.isFinite(at) && at > 0 ? at : Date.now()
+    at: Number.isFinite(at) && at > 0 ? at : Date.now(),
+    assets: sanitizeAssets(input.assets)
   };
 }
 
@@ -70,9 +102,10 @@ function sanitizePresence(input) {
 function buildActivity(presence, nowMs = Date.now()) {
   const p = sanitizePresence(presence);
   if (!p) return null;
-  const activity = {};
+  const activity = { type: p.type };
   if (p.details) activity.details = p.details;
   if (p.state) activity.state = p.state;
+  if (p.assets) activity.assets = { ...p.assets };
   if (p.playing && p.duration > 1) {
     const elapsedSec = Math.max(0, (nowMs - p.at) / 1000) * p.rate;
     const position = Math.min(p.duration, Math.max(0, p.position + elapsedSec));
@@ -456,8 +489,10 @@ module.exports = {
   DiscordRpc,
   buildActivity,
   sanitizePresence,
+  sanitizeAssets,
   clipText,
   encodeFrame,
   OP,
-  MAX_TEXT_BYTES
+  MAX_TEXT_BYTES,
+  MAX_ASSET_KEY
 };

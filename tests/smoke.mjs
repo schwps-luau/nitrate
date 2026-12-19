@@ -151,6 +151,36 @@ await check('настройки открываются из меню', async () 
   return `${r.hash} за ${r.waited} мс`;
 });
 
+await check('тумблер Discord Rich Presence сохраняется и модули загружены', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/settings';
+    for (let i = 0; i < 60 && !document.querySelector('[data-toggle="discordRpc"]'); i++) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    const btn = document.querySelector('[data-toggle="discordRpc"]');
+    if (!btn) return { error: 'нет переключателя Discord Rich Presence' };
+    const before = window.NitrateStore.settings().discordRpc;
+    const onBefore = btn.classList.contains('on');
+    btn.click();
+    await new Promise(r => setTimeout(r, 120));
+    const after = window.NitrateStore.settings().discordRpc;
+    const onAfter = btn.classList.contains('on');
+    btn.click();
+    await new Promise(r => setTimeout(r, 120));
+    return {
+      error: null, before, onBefore, after, onAfter,
+      restored: window.NitrateStore.settings().discordRpc,
+      hasMeta: !!window.NitrateEpisodeMeta, hasPresence: !!window.NitratePresence
+    };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.before === true && r.onBefore, 'RPC включён по умолчанию');
+  assert(r.after === false && !r.onAfter, 'тумблер выключает RPC');
+  assert(r.restored === true, 'RPC включается обратно');
+  assert(r.hasMeta && r.hasPresence, 'модули метаданных и присутствия не загрузились');
+  return 'вкл → выкл → вкл, модули на месте';
+});
+
 await check('темы не влияют на фон', async () => {
   const rows = await ev(`(async () => {
     const out = [];
