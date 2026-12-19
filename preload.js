@@ -56,5 +56,9 @@ contextBridge.exposeInMainWorld('nitrate', {
       ipcRenderer.on('pip:changed', handler);
       return () => ipcRenderer.removeListener('pip:changed', handler);
     }
+  },
+  discord: {
+    setActivity: (presence) => ipcRenderer.invoke('discord:setActivity', presence),
+    clear: () => ipcRenderer.invoke('discord:clear')
   }
 });

@@ -31,7 +31,7 @@ if (!fs.existsSync(EXE)) {
 
 const child = spawn(EXE, [`--remote-debugging-port=${PORT}`], {
   stdio: 'ignore',
-  env: { ...process.env, NITRATE_USER_DATA: PROFILE },
+  env: { ...process.env, NITRATE_USER_DATA: PROFILE, NITRATE_DISCORD_RPC: '0' },
 });
 let ws;
 const cleanup = async () => {

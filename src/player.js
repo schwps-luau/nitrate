@@ -104,6 +104,7 @@
 
   function showError(message) {
     clearStallWatchdog();
+    clearPresence();
     errorText.textContent = message || 'Неизвестная ошибка';
     errorBox.hidden = false;
     loading.hidden = true;
@@ -300,6 +301,7 @@
     showUi();
     showCursor();
     pendingSeek = opts.position || 0;
+    syncPresence();
 
     try {
       /* The title page already fetched the playlist to decide which episode to
@@ -330,6 +332,7 @@
         $('btn-prev').hidden = false;
         $('btn-next').hidden = false;
         updateEpisodeUi();
+        syncPresence();
       }
 
       ensureEpisodeCast();
@@ -1868,6 +1871,7 @@
     current.episodeObj = item.obj;
     currentIndex = seriesEpisodes.findIndex((x) => Number(x.season) === Number(item.season) && Number(x.episode) === Number(item.episode));
     updateEpisodeUi();
+    syncPresence();
     ensureEpisodeCast();
     fallbackTried = false;
     networkRetries = 0;
@@ -1983,6 +1987,73 @@
     }, 5000);
   }
 
+  /* ------------------------------------------------------------ Discord RPC */
+
+  /* The main process owns the Discord IPC socket; the renderer only describes
+     what is playing. Timestamps are computed on delivery, so a queued seek
+     still lines up with the real playback position. */
+  function presenceSnapshot() {
+    if (player.hidden || !current) return null;
+    const meta = current.meta || {};
+    const details = String(meta.title || '').trim();
+    if (!details) return null;
+    const isEpisode = !!(current.episodeObj || current.season != null || current.episode != null);
+    let state = '';
+    if (isEpisode) {
+      const item = current.episodeObj
+        ? { season: current.season, episode: current.episode, obj: current.episodeObj }
+        : null;
+      const label = item
+        ? episodeLabel(item)
+        : [
+          current.season != null ? 'Сезон ' + current.season : '',
+          current.episode != null ? 'Серия ' + current.episode : ''
+        ].filter(Boolean).join(' · ');
+      const rawTitle = item ? episodeTitle(item) : '';
+      const clean = rawTitle && !/сезон|серия/i.test(rawTitle) ? rawTitle : '';
+      state = [label, clean].filter(Boolean).join(' · ');
+    } else {
+      const kind = String(core.typeWord(meta) || '').trim();
+      const year = Number(meta.year) || 0;
+      state = [
+        kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : '',
+        year ? String(year) : ''
+      ].filter(Boolean).join(' · ');
+    }
+    const duration = progressDuration(null);
+    const position = Number.isFinite(video.currentTime) ? Math.max(0, video.currentTime) : 0;
+    return {
+      details,
+      state,
+      playing: !video.paused && !video.ended && !player.hidden,
+      position,
+      duration,
+      rate: normalizeSpeed(video.playbackRate || settings.speed || 1),
+      at: Date.now()
+    };
+  }
+
+  function syncPresence() {
+    const bridge = window.nitrate && window.nitrate.discord;
+    if (!bridge || typeof bridge.setActivity !== 'function') return;
+    try {
+      const snapshot = presenceSnapshot();
+      const pending = snapshot ? bridge.setActivity(snapshot) : bridge.clear();
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch {
+      /* Presence is cosmetic; a closed Discord must never disturb playback. */
+    }
+  }
+
+  function clearPresence() {
+    const bridge = window.nitrate && window.nitrate.discord;
+    if (!bridge || typeof bridge.clear !== 'function') return;
+    try {
+      const pending = bridge.clear();
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+    } catch {}
+  }
+
   function notify() {
     if (typeof window.NitratePlayer.onUpdate === 'function') window.NitratePlayer.onUpdate();
   }
@@ -2046,13 +2117,19 @@
       subRaf = requestAnimationFrame(subTick);
     }
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    syncPresence();
   });
   video.addEventListener('pause', () => {
     setIcon($('btn-play'), 'play');
     revealForMedia();
     keepCursor();
     if (!suppressSave) saveProgress(true);
+    syncPresence();
   });
+  video.addEventListener('seeked', syncPresence);
+  video.addEventListener('durationchange', syncPresence);
+  video.addEventListener('loadedmetadata', syncPresence);
+  video.addEventListener('ratechange', syncPresence);
   video.addEventListener('waiting', () => {
     /* A one-frame buffer gap is normal; only show the spinner when the wait
        is long enough to be visible, otherwise it flickers over the picture. */
@@ -2078,6 +2155,7 @@
     saveProgress(true);
     const auto = settings.autoNext !== false;
     if (auto && nextEpisode(true)) return;
+    syncPresence();
     showUi();
   });
 
@@ -2329,6 +2407,7 @@
     lastFocus = null;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     current = null;
+    clearPresence();
     seriesEpisodes = [];
     currentIndex = -1;
     pendingSeek = 0;
@@ -2415,6 +2494,7 @@
 
   function flush() {
     if (!player.hidden) saveProgress(true);
+    clearPresence();
   }
 
   window.addEventListener('pagehide', flush);

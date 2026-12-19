@@ -19,8 +19,8 @@ npm run dist
 
 Результат в `dist/`:
 
-- `Nitrate Setup 0.5.29.exe` — установщик (NSIS);
-- `Nitrate 0.5.29.exe` — portable-версия;
+- `Nitrate Setup 0.5.33.exe` — установщик (NSIS);
+- `Nitrate 0.5.33.exe` — portable-версия;
 - `win-unpacked/Nitrate.exe` — распакованная сборка.
 
 ### Rust-ядро
@@ -55,7 +55,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 в именах файлов, поэтому перед загрузкой сборки копируются с дефисами.
 
 ```powershell
-$v = '0.5.29'
+$v = '0.5.33'
 Copy-Item "dist/Nitrate Setup $v.exe" "dist/Nitrate-Setup-$v.exe"
 Copy-Item "dist/Nitrate $v.exe" "dist/Nitrate-$v.exe"
 gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `
@@ -74,6 +74,10 @@ gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `
   перемотка ±10 с, следующий эпизод, полный экран (F), горячие клавиши. Меню плеера закрываются повторным нажатием.
   Пробел всегда ставит на паузу, даже если перед этим была нажата кнопка в интерфейсе плеера. Позиция предыдущей серии
   сохраняется при переходе, поэтому можно вернуться к тому же моменту.
+- Discord Rich Presence: название тайтла, сезон/серия и название эпизода, полоса времени во время
+  воспроизведения; пауза, перемотка, смена серии и закрытие плеера сразу обновляют статус.
+  Подключение ленивое, без внешних зависимостей; `NITRATE_DISCORD_RPC=0` выключает интеграцию,
+  `NITRATE_DISCORD_CLIENT_ID` задаёт своё приложение Discord.
 - Выбор CDN: приложение проверяет зеркала из плейлиста и переключается на рабочее, если основное не отвечает.
   Локальный прокси в `main.js` сам выбирает живой IP, если DNS-имя отдаёт несколько адресов и часть из них недоступна.
   Если манифест открылся, но сегменты не идут, таймер сначала перебирает остальные зеркала, затем другой транспорт;
@@ -147,7 +151,8 @@ gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `
 разделов меню и имени профиля, приоритет пробела над фокусом кнопки, состав серии во вкладке «Актёры»,
 подборку «Шедевр», применение цвета субтитров и караоке-заполнение.
 Дополнительные зависимости не нужны (используется встроенный
-`WebSocket` Node.js), настройки пользователя тест восстанавливает.
+`WebSocket` Node.js), настройки пользователя тест восстанавливает. Перед smoke `npm test`
+прогоняет протокольные тесты Discord RPC на локальном named pipe (`npm run test:rpc`).
 
 ```powershell
 npm run dist
@@ -177,7 +182,9 @@ $env:NITRATE_USER_DATA = "$env:TEMP\nitrate-dev"; $env:NITRATE_WINDOW = 'ghost'
 - `src/app.js` — роутер, экраны, полки-карусели, аккаунт и синхронизация;
 - `src/player.js` — HLS/DASH-плеер и меню;
 - `portrait.js` — поиск и кадрирование портретов актёров (Getty/TMDB/IMDb) в главном процессе;
+- `discord-rpc.js` — лёгкий клиент Discord Rich Presence по локальному IPC без зависимостей;
 - `src/lib/` — `hls.min.js` и `dash.all.min.js`;
 - `assets/` — `icon.png` и `icon.ico` (тёмный квадрат с диафрагмой и play-треугольником);
   `assets/pico/` — детектор лиц pico.js и каскад `facefinder` (MIT, https://github.com/tehnokv/picojs).
-- `tests/smoke.mjs` — автоматическая проверка упакованной сборки через CDP (`npm test`).
+- `tests/smoke.mjs` — автоматическая проверка упакованной сборки через CDP (`npm test`);
+- `tests/discord-rpc.test.mjs` — протокольные тесты Rich Presence (`npm run test:rpc`).

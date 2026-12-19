@@ -7,6 +7,7 @@ const http = require('node:http');
 const nodeNet = require('node:net');
 const dns = require('node:dns');
 const portraits = require('./portrait');
+const { DiscordRpc } = require('./discord-rpc');
 
 const DEFAULT_BASE = 'https://api.faphz.com';
 const KNOWN_BASES = [
@@ -17,6 +18,24 @@ const UA = 'Nitrate/0.4.0 (Windows; desktop)';
 /* Official Lift account + progress API, as used by the liftw.ws web player.
    NITRATE_OFFICIAL_BASE lets a local mock stand in for tests. */
 const OFFICIAL_BASE = (process.env.NITRATE_OFFICIAL_BASE || 'https://api.liftw.ws').replace(/\/+$/, '');
+/* Nitrate's Discord application (Rich Presence). Overridable so a fork or a
+   test can point it elsewhere; NITRATE_DISCORD_RPC=0 disables it entirely. */
+const DISCORD_CLIENT_ID = String(process.env.NITRATE_DISCORD_CLIENT_ID || '1583685278889934963').trim();
+const DISCORD_DISABLED = /^(0|false|off|no)$/i.test(String(process.env.NITRATE_DISCORD_RPC || '').trim());
+const DISCORD_PIPE = String(process.env.NITRATE_DISCORD_PIPE || '').trim();
+let discordRpc = null;
+
+function discord() {
+  if (!discordRpc) {
+    discordRpc = new DiscordRpc({
+      clientId: DISCORD_CLIENT_ID,
+      disabled: DISCORD_DISABLED,
+      pipeNames: DISCORD_PIPE ? [DISCORD_PIPE] : undefined,
+      log: (message) => { try { console.warn('[discord-rpc]', message); } catch {} }
+    });
+  }
+  return discordRpc;
+}
 
 app.setName('Nitrate');
 if (process.platform === 'win32') app.setAppUserModelId('io.nitrate.desktop');
@@ -628,6 +647,7 @@ function createWindow() {
   win.on('enter-full-screen', scheduleWindowStateSave);
   win.on('leave-full-screen', scheduleWindowStateSave);
   win.on('close', saveWindowState);
+  win.on('closed', () => { try { if (discordRpc) discordRpc.clearActivity(); } catch {} });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);
@@ -841,6 +861,20 @@ app.whenReady().then(async () => {
     electron: process.versions.electron
   }));
 
+  ipcMain.handle('discord:setActivity', (_event, presence) => {
+    const rpc = discord();
+    const ok = rpc.setActivity(presence);
+    return { ok, ...rpc.status() };
+  });
+
+  ipcMain.handle('discord:clear', () => {
+    if (!discordRpc) {
+      return { ok: true, enabled: !DISCORD_DISABLED, connected: false, connecting: false, hasActivity: false, clientId: DISCORD_CLIENT_ID };
+    }
+    const ok = discordRpc.clearActivity();
+    return { ok, ...discordRpc.status() };
+  });
+
   ipcMain.handle('pip:enter', (_event, payload) => enterPipMode(payload));
 
   ipcMain.handle('pip:exit', () => leavePipMode(true));
@@ -898,6 +932,10 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('before-quit', () => {
+  try { if (discordRpc) discordRpc.destroy(); } catch {}
 });
 
 app.on('window-all-closed', () => {
