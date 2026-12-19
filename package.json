@@ -1,7 +1,7 @@
 {
   "name": "nitrate-desktop",
   "productName": "Nitrate",
-  "version": "0.5.32",
+  "version": "0.5.33",
   "description": "Nitrate для Windows",
   "main": "main.js",
   "author": "Nitrate Desktop",
@@ -12,7 +12,8 @@
     "start": "npm run build:core && electron .",
     "dist": "npm run build:core && electron-builder --win --x64",
     "pack": "npm run build:core && electron-builder --win --x64 --dir",
-    "test": "npm run build:core && node tests/smoke.mjs"
+    "test:rpc": "node tests/discord-rpc.test.mjs",
+    "test": "npm run build:core && node tests/discord-rpc.test.mjs && node tests/smoke.mjs"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -28,6 +29,7 @@
       "main.js",
       "preload.js",
       "portrait.js",
+      "discord-rpc.js",
       "src/**/*",
       "assets/**/*"
     ],
