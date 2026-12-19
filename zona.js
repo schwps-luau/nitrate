@@ -8,6 +8,8 @@
  * builders and response mappers can be unit-tested with plain Node.
  */
 
+const crypto = require('node:crypto');
+
 const SYNC_BASE = 'https://sync.zonasearch.com';
 const API_BASES = [
   'https://apiwn1.mzona.net',
@@ -20,8 +22,8 @@ const STREAM_HOSTS = [
   'https://vsw01.zonasearch.com'
 ];
 const IMAGE_HOSTS = ['https://imgr1.imgzona.video', 'https://imgw1.imgzona.video'];
-const ZONA_UA = 'Zona/5.0 (Android)';
-const ZONA_APP_VER = '5.0';
+const ZONA_UA = 'Zona/3.0.82 (Android)';
+const ZONA_APP_VER = '3.0.82';
 const EXTRACTORS = ['filmix720p', 'kinovibe', 'filmix', 'flixcdn'];
 const QUALITY_WORDS = { 4: '4K', 3: '1080p', 2: '720p', 1: '480p' };
 
@@ -31,8 +33,17 @@ function cleanText(value) {
   return String(value == null ? '' : value).trim();
 }
 
+/* The sync API parses guid as a Java UUID (see AppInfo.deviceId); a bare
+   32-char hex id makes login fail server-side with internalServerError.
+   Old 0.5.x state stored 32 hex chars, so insert dashes deterministically. */
+function normalizeGuid(value) {
+  const hex = cleanText(value).toLowerCase().replace(/^\{|\}$/g, '').replace(/-/g, '');
+  if (!/^[0-9a-f]{32}$/.test(hex)) return '';
+  return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+}
+
 function buildClientInfo(guid) {
-  return { locale: 'ru', guid: cleanText(guid), appVer: ZONA_APP_VER };
+  return { locale: 'ru', guid: normalizeGuid(guid) || crypto.randomUUID(), appVer: ZONA_APP_VER };
 }
 
 function buildLoginBody(email, password, guid) {
@@ -450,6 +461,11 @@ function friendlyZonaError(data, status) {
     : cleanText(data);
   const lower = raw.toLowerCase();
   if (lower === 'badpassword' || lower.includes('bad password') || lower.includes('wrong password')) return 'Неверный e-mail или пароль Zona';
+  if (lower === 'internalservererror') {
+    const cause = data && typeof data === 'object' ? cleanText(data.cause || data.message) : '';
+    if (cause && cause.length <= 160 && !/^<html/i.test(cause)) return 'Сервер Zona: ' + cause;
+    return 'Внутренняя ошибка сервера Zona';
+  }
   if (lower === 'emailisinvalid' || lower.includes('email') && lower.includes('invalid')) return 'Некорректный e-mail';
   if (status === 401 || status === 403) return 'Требуется вход в Zona';
   if (raw && !/^<html/i.test(raw) && raw.length <= 160) return raw;
@@ -824,7 +840,7 @@ function createZona(options = {}) {
 module.exports = {
   SYNC_BASE, API_BASES, STREAM_HOSTS, IMAGE_HOSTS, ZONA_UA, EXTRACTORS,
   ZonaError,
-  buildClientInfo, buildLoginBody, buildLoadUserBody, withParams,
+  buildClientInfo, normalizeGuid, buildLoginBody, buildLoadUserBody, withParams,
   buildSearchParams, buildPageParams, buildTitleParams, buildEpisodesParams,
   cleanEpisodeKey, buildSourcesParams, buildStreamsQuery, buildStreamsUrl,
   posterUrl, backdropUrl, actorImageUrl, imageUrl,

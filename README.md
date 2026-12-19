@@ -19,8 +19,8 @@ npm run dist
 
 Результат в `dist/`:
 
-- `Nitrate Setup 0.5.35.exe` — установщик (NSIS);
-- `Nitrate 0.5.35.exe` — portable-версия;
+- `Nitrate Setup 0.5.36.exe` — установщик (NSIS);
+- `Nitrate 0.5.36.exe` — portable-версия;
 - `win-unpacked/Nitrate.exe` — распакованная сборка.
 
 ### Rust-ядро
@@ -55,7 +55,7 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 в именах файлов, поэтому перед загрузкой сборки копируются с дефисами.
 
 ```powershell
-$v = '0.5.35'
+$v = '0.5.36'
 Copy-Item "dist/Nitrate Setup $v.exe" "dist/Nitrate-Setup-$v.exe"
 Copy-Item "dist/Nitrate $v.exe" "dist/Nitrate-$v.exe"
 gh release create "v$v" --title "Nitrate $v" --notes-file RELEASE_NOTES.md `

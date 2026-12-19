@@ -23,14 +23,19 @@ const checkAsync = async (name, fn) => {
 };
 
 check('login and loadUser payloads match the sync API contract', () => {
-  assert.deepEqual(zona.buildLoginBody('  User@Example.COM ', 'secret', 'guid-1'), {
-    clientInfo: { locale: 'ru', guid: 'guid-1', appVer: '5.0' },
+  const guid1 = '11111111-2222-4333-8444-555555555555';
+  const guid2 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  assert.deepEqual(zona.buildLoginBody('  User@Example.COM ', 'secret', guid1), {
+    clientInfo: { locale: 'ru', guid: guid1, appVer: '3.0.82' },
     loginParams: { email: 'user@example.com', password: 'secret' }
   });
-  assert.deepEqual(zona.buildLoadUserBody('tok', 'guid-2'), {
-    clientInfo: { locale: 'ru', guid: 'guid-2', appVer: '5.0' },
+  assert.deepEqual(zona.buildLoadUserBody('tok', guid2), {
+    clientInfo: { locale: 'ru', guid: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', appVer: '3.0.82' },
     accessToken: 'tok'
   });
+  assert.equal(zona.normalizeGuid('AAAAAAAA-AAAAAAAA-AAAAAAAA-AAAAAAAA'), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+  assert.equal(zona.normalizeGuid('not-a-uuid'), '');
+  assert.match(zona.buildClientInfo('bad').guid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(zona.withParams('https://api.test/', '/search', { query: 'dexter' }),
     'https://api.test/search?params=%7B%22query%22%3A%22dexter%22%7D');
 });
@@ -159,7 +164,7 @@ check('collection, video sources and stream DTOs map snake_case responses', () =
     info: null
   });
   const streams = zona.mapStreams([
-    { url: 'https://cdn.example/master.m3u8', headers: { Referer: 'https://ref.example', 'User-Agent': 'Zona/5.0 (Android)' }, resolution: 1080, translation: 'Дубляж', isTrailer: false },
+    { url: 'https://cdn.example/master.m3u8', headers: { Referer: 'https://ref.example', 'User-Agent': 'Zona/3.0.82 (Android)' }, resolution: 1080, translation: 'Дубляж', isTrailer: false },
     { url: 'ftp://bad', resolution: 720 },
     { url: 'https://cdn.example/trailer.mp4', isTrailer: true, resolution: 720 }
   ], 'filmix720p');
@@ -173,6 +178,8 @@ check('collection, video sources and stream DTOs map snake_case responses', () =
 
 check('Zona errors are explained in Russian', () => {
   assert.equal(zona.friendlyZonaError({ error: 'badPassword' }, 500), 'Неверный e-mail или пароль Zona');
+  assert.equal(zona.friendlyZonaError({ error: 'internalServerError', cause: 'Invalid UUID string: abc' }, 500), 'Сервер Zona: Invalid UUID string: abc');
+  assert.equal(zona.friendlyZonaError({ error: 'internalServerError' }, 500), 'Внутренняя ошибка сервера Zona');
   assert.equal(zona.friendlyZonaError({ error: 'emailIsInvalid' }, 500), 'Некорректный e-mail');
   assert.equal(zona.friendlyZonaError({}, 401), 'Требуется вход в Zona');
   assert.equal(zona.normalizeUser({ id: 5, username: 'u', nickname: 'N' }).nickname, 'N');

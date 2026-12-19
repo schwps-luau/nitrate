@@ -406,11 +406,32 @@
     return session && session.token ? session : null;
   }
 
+  function normalizeZonaGuid(raw) {
+    const hex = String(raw || '').trim().replace(/^\{|\}$/g, '').replace(/-/g, '').toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(hex)) return '';
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+
+  function randomUuid() {
+    const buf = new Uint8Array(16);
+    crypto.getRandomValues(buf);
+    buf[6] = (buf[6] & 0x0f) | 0x40;
+    buf[8] = (buf[8] & 0x3f) | 0x80;
+    const hex = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+
   function zonaGuid() {
-    if (!state.zonaGuid) {
-      state.zonaGuid = randomHex(16);
-      saveState();
+    const normalized = normalizeZonaGuid(state.zonaGuid);
+    if (normalized) {
+      if (normalized !== state.zonaGuid) {
+        state.zonaGuid = normalized;
+        saveState();
+      }
+      return normalized;
     }
+    state.zonaGuid = randomUuid();
+    saveState();
     return state.zonaGuid;
   }
 
