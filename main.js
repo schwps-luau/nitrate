@@ -8,6 +8,7 @@ const nodeNet = require('node:net');
 const dns = require('node:dns');
 const portraits = require('./portrait');
 const { DiscordRpc } = require('./discord-rpc');
+const zonaLib = require('./zona');
 
 const DEFAULT_BASE = 'https://api.faphz.com';
 const KNOWN_BASES = [
@@ -24,6 +25,7 @@ const DISCORD_CLIENT_ID = String(process.env.NITRATE_DISCORD_CLIENT_ID || '15836
 const DISCORD_DISABLED = /^(0|false|off|no)$/i.test(String(process.env.NITRATE_DISCORD_RPC || '').trim());
 const DISCORD_PIPE = String(process.env.NITRATE_DISCORD_PIPE || '').trim();
 let discordRpc = null;
+const zona = zonaLib.createZona({ fetchJson });
 
 function discord() {
   if (!discordRpc) {
@@ -154,6 +156,24 @@ async function probeStream(url) {
     return { url, ok: false, status: 0, error: String((error && error.message) || error), ms: Date.now() - started };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/* Stream hosts keep the headers Zona handed out for a stream (Referer,
+   User-Agent and the like). Chromium forbids scripts from setting some of
+   them, so the main process merges them into matching media requests. */
+const zonaStreamHeaders = new Map();
+
+function keepZonaHeaders(url, headers) {
+  if (!url || !headers || typeof headers !== 'object') return;
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return; }
+  if (!host) return;
+  const current = zonaStreamHeaders.get(host) || {};
+  zonaStreamHeaders.set(host, { ...current, ...headers });
+  if (zonaStreamHeaders.size > 120) {
+    const first = zonaStreamHeaders.keys().next().value;
+    if (first) zonaStreamHeaders.delete(first);
   }
 }
 
@@ -698,6 +718,25 @@ app.whenReady().then(async () => {
     callback({ responseHeaders: headers });
   });
 
+  /* Zona hands out per-stream headers; some of them (User-Agent, Referer)
+     cannot be set by renderer XHR, so apply them here by media hostname. */
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    const requestHeaders = details.requestHeaders || {};
+    if (zonaStreamHeaders.size) {
+      let host = '';
+      try { host = new URL(details.url).hostname.toLowerCase(); } catch {}
+      const extra = host ? zonaStreamHeaders.get(host) : null;
+      if (extra) {
+        for (const [key, value] of Object.entries(extra)) {
+          if (!key) continue;
+          if (/^(content-length|host|connection|accept-encoding)$/i.test(key)) continue;
+          requestHeaders[key] = String(value);
+        }
+      }
+    }
+    callback({ requestHeaders });
+  });
+
   ipcMain.handle('api:request', async (_event, payload) => {
     const { path: apiPath = '/', method = 'GET', body = null, base = null } = payload || {};
     const started = Date.now();
@@ -744,6 +783,41 @@ app.whenReady().then(async () => {
       clearTimeout(timer);
     }
   });
+
+  /* Zona source: login happens on the sync host, content and streams on the
+     public API. The renderer persists its own session; main only performs
+     the requests so the token never crosses CORS/CSP. */
+  const zonaIpc = (handler) => async (_event, payload) => {
+    try {
+      const data = await handler(payload && typeof payload === 'object' ? payload : {});
+      return { ok: true, data };
+    } catch (error) {
+      return {
+        ok: false,
+        status: error && error.status ? error.status : 0,
+        error: String((error && error.message) || error || 'Zona недоступна'),
+        data: error && error.data !== undefined ? error.data : null
+      };
+    }
+  };
+  const rememberStreamHeaders = (result) => {
+    if (!result || !Array.isArray(result.streams)) return result;
+    result.streams.forEach((stream) => {
+      if (stream && stream.url && stream.headers) keepZonaHeaders(stream.url, stream.headers);
+    });
+    return result;
+  };
+  ipcMain.handle('zona:login', zonaIpc((payload) => zona.login(payload)));
+  ipcMain.handle('zona:loadUser', zonaIpc((payload) => zona.loadUser(payload)));
+  ipcMain.handle('zona:home', zonaIpc((payload) => zona.home(payload)));
+  ipcMain.handle('zona:catalog', zonaIpc((payload) => zona.catalog(payload)));
+  ipcMain.handle('zona:search', zonaIpc((payload) => zona.search(payload)));
+  ipcMain.handle('zona:title', zonaIpc((payload) => zona.title(payload)));
+  ipcMain.handle('zona:playlist', zonaIpc((payload) => zona.playlist(payload)));
+  ipcMain.handle('zona:collection', zonaIpc((payload) => zona.collection(payload)));
+  ipcMain.handle('zona:videoSources', zonaIpc((payload) => zona.videoSources(payload)));
+  ipcMain.handle('zona:streams', zonaIpc(async (payload) => rememberStreamHeaders(await zona.streams(payload))));
+  ipcMain.handle('zona:resolveStream', zonaIpc(async (payload) => rememberStreamHeaders(await zona.resolveStream(payload))));
 
   /* Cast portraits come from public APIs that do not all send CORS headers
      (TVmaze answers the renderer with a network error). Those lookups go

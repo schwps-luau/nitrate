@@ -77,7 +77,9 @@
   let stallTimer = null;
   let waitingTimer = null;
 
-  const api = (path, opts) => window.nitrate.api(path, opts);
+  const api = (path, opts) => (window.NitrateProvider
+    ? window.NitrateProvider.api(path, opts)
+    : window.nitrate.api(path, opts));
 
   /* --------------------------------------------------------------- utils */
 
@@ -483,8 +485,41 @@
     return chooseDomain(pl, url);
   }
 
+  function isDirectMediaUrl(url) {
+    return /\.(mp4|m4v|webm|mov|mkv)(\?|#|$)/i.test(String(url || ''));
+  }
+
   async function attachSource(pl, ep, startAt, forceKind) {
     armStallWatchdog(startAt);
+    if (pl && pl.__zona && window.NitrateProvider) {
+      const epInfo = (ep && ep.__zonaEpisode) || {};
+      const season = epInfo.season != null ? epInfo.season : (current ? current.season : undefined);
+      const episode = epInfo.episode != null ? epInfo.episode : (current ? current.episode : undefined);
+      const cacheKey = (season != null ? season : '') + ':' + (episode != null ? episode : '');
+      pl.__zonaResolved = pl.__zonaResolved || {};
+      try {
+        if (!pl.__zonaResolved[cacheKey]) {
+          pl.__zonaResolved[cacheKey] = await window.NitrateProvider.resolveStream({
+            id: pl.__zona.id,
+            kinopoiskId: pl.__zona.kinopoiskId,
+            season: season != null ? Number(season) : undefined,
+            episode: episode != null ? Number(episode) : undefined
+          });
+        }
+        const resolved = pl.__zonaResolved[cacheKey];
+        pl.streams = { ...(pl.streams || {}), hls: resolved.url };
+        /* Series episodes carry their own empty `streams` object; keep it in
+           sync so `(ep && ep.streams) || pl.streams` below sees the resolved
+           URL instead of the empty object. */
+        if (ep) ep.streams = { ...(ep.streams || {}), hls: resolved.url };
+        /* Resolution can probe several mirrors; give the media element its
+           own full watchdog window once a URL is ready. */
+        armStallWatchdog(startAt);
+      } catch (err) {
+        clearStallWatchdog();
+        throw err;
+      }
+    }
     const streams = (ep && ep.streams) || pl.streams || {};
     const preferDash = forceKind ? forceKind === 'dash' : !!settings.preferDash;
     const sourceHls = streams.hls;
@@ -499,6 +534,18 @@
     const canHls = window.Hls && window.Hls.isSupported();
     const canNativeHls = video.canPlayType('application/vnd.apple.mpegurl');
     const canDash = window.dashjs && window.MediaSource;
+
+    /* Zona streams are often progressive MP4 files rather than HLS
+       playlists; hand those straight to the video element. */
+    if (hlsUrl && isDirectMediaUrl(hlsUrl)) {
+      activeKind = 'direct';
+      activeUrl = hlsUrl;
+      video.src = hlsUrl;
+      video.addEventListener('loadedmetadata', () => seekTo(startAt), { once: true });
+      video.play().catch(() => {});
+      setLoading(false);
+      return;
+    }
 
     if (preferDash && dashUrl && canDash) {
       return playDash(dashUrl, startAt);

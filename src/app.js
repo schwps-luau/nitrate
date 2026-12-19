@@ -12,6 +12,7 @@
   const nav = document.getElementById('nav');
 
   const DEFAULT_SETTINGS = {
+    contentSource: 'lift',
     apiBase: '',
     preferDash: false,
     quality: 'auto',
@@ -281,8 +282,11 @@
   }
 
   function patchSettings(patch, options) {
+    const prevSource = settings().contentSource === 'zona' ? 'zona' : 'lift';
     state.settings = { ...settings(), ...patch };
+    const nextSource = settings().contentSource === 'zona' ? 'zona' : 'lift';
     saveState();
+    if (nextSource !== prevSource) resetProviderCaches();
     if (!options || !options.keepView) invalidateViews((key) => key.startsWith('#/settings'));
     if (window.NitratePlayer) window.NitratePlayer.setSettings(settings());
     applyTheme();
@@ -393,6 +397,37 @@
     }
   };
   window.NitrateStore = Store;
+
+  /* ------------------------------------------------------------- Zona source */
+  /* Lift and Zona accounts coexist: the active content source decides which
+     catalogue and stream provider the renderer talks to. */
+  function zonaSession() {
+    const session = state.zona;
+    return session && session.token ? session : null;
+  }
+
+  function zonaGuid() {
+    if (!state.zonaGuid) {
+      state.zonaGuid = randomHex(16);
+      saveState();
+    }
+    return state.zonaGuid;
+  }
+
+  function zonaAuthPayload() {
+    const session = zonaSession();
+    return {
+      token: session ? session.token : '',
+      email: session ? (session.email || '') : '',
+      guid: zonaGuid()
+    };
+  }
+
+  window.NitrateProviderContext = {
+    source: () => (settings().contentSource === 'zona' ? 'zona' : 'lift'),
+    zona: () => zonaSession(),
+    zonaGuid: () => zonaGuid()
+  };
 
   /* --------------------------------------------------------------- account */
 
@@ -1078,18 +1113,27 @@
   function renderAccountChip() {
     const chip = document.getElementById('nav-account');
     if (!chip) return;
+    const provider = window.NitrateProvider;
+    const zonaMode = !!(provider && typeof provider.isZona === 'function' && provider.isZona());
     const official = officialSession();
+    const zona = zonaSession();
     const name = document.getElementById('nav-account-name');
     const avatar = document.getElementById('nav-account-avatar');
     /* Only a real Lift session counts as signed in. A local Nitrate profile
        (sync code) keeps the chip at «Войти» instead of posing as a login. */
-    const label = official
-      ? displayName(official.name || official.email)
-      : displayName(profileName());
+    const label = zonaMode
+      ? (zona ? displayName(zona.name || zona.email) : displayName(profileName()))
+      : (official ? displayName(official.name || official.email) : displayName(profileName()));
     chip.classList.toggle('signed-in', !!label);
-    chip.title = label ? 'Аккаунт: ' + label : 'Войти в аккаунт';
+    chip.title = zonaMode
+      ? (label ? 'Аккаунт Zona: ' + label : 'Войти в аккаунт Zona')
+      : (label ? 'Аккаунт: ' + label : 'Войти в аккаунт');
     const sub = document.getElementById('nav-account-sub');
-    if (sub) sub.textContent = official ? 'синхронизация' : 'вход в Lift';
+    if (sub) {
+      sub.textContent = zonaMode
+        ? (zona ? 'Zona · синхронизация' : 'вход в Zona')
+        : (official ? 'синхронизация' : 'вход в Lift');
+    }
     if (name) name.textContent = label || 'Войти';
     if (avatar) {
       avatar.classList.toggle('has-img', !!settings().avatar);
@@ -1100,17 +1144,30 @@
   /* ------------------------------------------------------------------ api */
 
   class ApiError extends Error {
-    constructor(res) {
-      super('API ' + (res.status || 'network'));
+    constructor(res, message) {
+      super(message || 'API ' + (res.status || 'network'));
+      this.name = 'ApiError';
       this.status = res.status;
       this.data = res.data;
     }
   }
 
   async function api(path, options) {
-    const res = await window.nitrate.api(path, options);
-    if (!res || !res.ok) throw new ApiError(res || { status: 0 });
+    const provider = window.NitrateProvider;
+    const res = provider ? await provider.api(path, options) : await window.nitrate.api(path, options);
+    if (!res || !res.ok) {
+      const zonaMode = !!(provider && typeof provider.isZona === 'function' && provider.isZona());
+      const message = zonaMode && res && res.error ? String(res.error) : '';
+      throw new ApiError(res || { status: 0 }, message);
+    }
     return res.data;
+  }
+
+  function resetProviderCaches() {
+    facets = null;
+    Object.keys(catalogCache).forEach((key) => { delete catalogCache[key]; });
+    viewCache.clear();
+    activeCacheEntry = null;
   }
 
   async function loadFacets() {
@@ -1402,7 +1459,54 @@
 
   /* ----------------------------------------------------------------- home */
 
+  const ZONA_LOGIN_PAGE = `<div class="page"><div class="empty"><div class="empty-title">Нужен вход в Zona</div><div class="empty-sub">Источник Zona выбран. Откройте Настройки → Интеграции и войдите в аккаунт Zona, чтобы загрузить каталог.</div><div style="margin-top:18px"><button class="btn primary" data-action="open-zona-settings">Открыть настройки</button></div></div></div>`;
+
+  async function renderZonaHome(token) {
+    setView(skeletonHome());
+    if (!zonaSession()) {
+      setView(ZONA_LOGIN_PAGE);
+      const btn = view.querySelector('[data-action="open-zona-settings"]');
+      if (btn) btn.onclick = () => { location.hash = '#/settings?tab=integrations'; };
+      return;
+    }
+    const res = await window.NitrateProvider.home({ limit: 12 });
+    if (token !== routeToken) return;
+    if (!res || !res.ok) {
+      const msg = window.NitrateProvider.errorText(res, 'Не удалось загрузить каталог Zona');
+      setView(`<div class="page"><div class="empty"><div class="empty-title">Не удалось загрузить</div><div class="empty-sub">${esc(msg)}</div></div></div>`);
+      return;
+    }
+    const rows = (res.data && Array.isArray(res.data.rows)) ? res.data.rows : [];
+    if (!rows.length) {
+      setView(`<div class="page"><div class="empty"><div class="empty-title">Каталог Zona пуст</div><div class="empty-sub">Сервер не вернул подборок.</div></div></div>`);
+      return;
+    }
+    const firstRow = rows[0];
+    const heroItem = (firstRow.items && firstRow.items[0]) || null;
+    let heroInfo = null;
+    if (heroItem) {
+      const hres = await window.nitrate.zona.title({ id: heroItem.id, ...zonaAuthPayload() }).catch(() => null);
+      if (token !== routeToken) return;
+      if (hres && hres.ok) heroInfo = hres.data;
+    }
+    const heroGenres = (heroInfo && heroInfo.info && heroInfo.info.genre) || [];
+    const heroDesc = (heroInfo && heroInfo.info && heroInfo.info.description) || (heroItem && heroItem.origin_name) || '';
+    setView(core.homePage({
+      hero: heroItem,
+      heroGenres,
+      heroDesc,
+      continue: Store.continueWatching(),
+      rows: rows.map((row) => ({
+        title: row.name || 'Подборка',
+        more: '',
+        items: (row.items || []).map((it) => ({ ...it, fav: Store.isFavorite(it.id) }))
+      }))
+    }));
+    hydrateContinueTitles().catch(() => {});
+  }
+
   async function renderHome(token) {
+    if (window.NitrateProvider && window.NitrateProvider.isZona()) return renderZonaHome(token);
     setView(skeletonHome());
     const rows = [
       { title: 'Новинки', url: '/list/categories?category=all&sort=updated&limit=24', more: '#/catalog/all?sort=updated' },
@@ -1608,7 +1712,10 @@
   }
 
   async function renderCatalog(categoryKey, params, token) {
-    const category = CATEGORIES[categoryKey] ? categoryKey : 'films';
+    const zonaMode = !!(window.NitrateProvider && window.NitrateProvider.isZona());
+    const zonaCategories = ['all', 'films', 'series'];
+    const allowedCategory = CATEGORIES[categoryKey] && (!zonaMode || zonaCategories.includes(categoryKey));
+    const category = allowedCategory ? categoryKey : 'films';
     const meta = CATEGORIES[category];
     const facetsData = await loadFacets().catch(() => ({ genres: [], countries: [] }));
     if (token !== routeToken) return;
@@ -1631,8 +1738,8 @@
           </div>
         </div>
         <div class="chips" style="margin-bottom:16px">
-          ${Object.entries(CATEGORIES).map(([k, v]) => `<button class="chip ${k === category && filters.genre !== MASTERPIECE_GENRE ? 'active' : ''}" data-action="category" data-key="${k}">${esc(v.title)}</button>`).join('')}
-          <button class="chip ${filters.genre === MASTERPIECE_GENRE ? 'active' : ''}" data-action="masterpieces">Шедевр</button>
+          ${(zonaMode ? zonaCategories : Object.keys(CATEGORIES)).map((k) => `<button class="chip ${k === category && filters.genre !== MASTERPIECE_GENRE ? 'active' : ''}" data-action="category" data-key="${k}">${esc(CATEGORIES[k].title)}</button>`).join('')}
+          ${zonaMode ? '' : `<button class="chip ${filters.genre === MASTERPIECE_GENRE ? 'active' : ''}" data-action="masterpieces">Шедевр</button>`}
         </div>
         <div class="filters">
           ${ddSelect({ filter: 'genre', value: filters.genre, options: [['', 'Все жанры'], [MASTERPIECE_GENRE, MASTERPIECE_GENRE], ...facetsData.genres.map((g) => [g, g])] })}
@@ -1812,6 +1919,10 @@
           const data = await api('/search?type=actors&q=' + encodeURIComponent(query));
           if (token !== routeToken) return;
           const actors = (data && data.actors) || [];
+          if (!actors.length && window.NitrateProvider && window.NitrateProvider.isZona()) {
+            results.innerHTML = `<div class="empty"><div class="empty-title">Поиск по актёрам недоступен</div><div class="empty-sub">Источник Zona не предоставляет поиск актёров</div></div>`;
+            return;
+          }
           results.innerHTML = actors.length ? `<div class="actors-grid">${actors.map((a) => `
             <div class="actor-card" role="button" tabindex="0" data-action="person" data-id="${esc(a.id)}">
               ${posterImg(a.avatar_url || a.photo_url || a.profile_url, a.name, 'actor-photo')}
@@ -2979,12 +3090,16 @@
   async function renderSettings(params, token) {
     const s = settings();
     if (token !== routeToken) return;
+    const tabParam = params && params.get('tab');
+    const focusAccount = !!(params && params.get('focus') === 'account');
+    const activeTab = focusAccount ? 'integrations' : (['design', 'player', 'integrations', 'data'].includes(tabParam) ? tabParam : 'design');
     /* The active server is resolved in the main process and may probe several
        hosts on a cold start. Showing the page first and filling that one line
        in afterwards keeps Settings from hanging on the network. */
     const info = await window.nitrate.info().catch(() => ({}));
     const acc = currentAccount();
     const official = officialSession();
+    const zona = zonaSession();
     const flash = settingsFlash;
     settingsFlash = '';
 
@@ -2992,9 +3107,71 @@
       s,
       info,
       flash,
+      tab: activeTab,
       official: official ? { name: official.name || '', email: official.email || '' } : null,
-      acc: acc ? { name: acc.name || '', email: acc.email || '' } : null
+      acc: acc ? { name: acc.name || '', email: acc.email || '' } : null,
+      zona: zona ? {
+        name: zona.name || (zona.user && (zona.user.nickname || zona.user.username)) || zona.email || '',
+        email: zona.email || ''
+      } : null
     }));
+
+    const settingsPanels = [...view.querySelectorAll('[data-settings-panel]')];
+    const activateTab = (key) => {
+      const tab = ['design', 'player', 'integrations', 'data'].includes(key) ? key : 'design';
+      view.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+        const on = btn.dataset.settingsTab === tab;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      settingsPanels.forEach((panel) => { panel.hidden = panel.dataset.settingsPanel !== tab; });
+      collectFxSurfaces();
+    };
+    view.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.dataset.settingsTab;
+        activateTab(key);
+        const next = new URLSearchParams(location.hash.split('?')[1] || '');
+        next.delete('focus');
+        next.set('tab', key);
+        try { history.replaceState(null, '', '#/settings?' + next.toString()); } catch {}
+      };
+    });
+    activateTab(activeTab);
+
+    const sourceOptions = document.getElementById('source-options');
+    const sourceStatus = document.getElementById('source-status');
+    const paintSource = () => {
+      const source = settings().contentSource === 'zona' ? 'zona' : 'lift';
+      if (sourceOptions) {
+        sourceOptions.querySelectorAll('[data-source]').forEach((btn) => {
+          const on = btn.dataset.source === source;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-checked', on ? 'true' : 'false');
+        });
+      }
+      if (sourceStatus) {
+        if (source === 'zona') {
+          sourceStatus.textContent = zonaSession()
+            ? 'Активный источник: Zona'
+            : 'Источник Zona выбран, но вход в аккаунт Zona не выполнен';
+        } else {
+          sourceStatus.textContent = 'Активный источник: Lift';
+        }
+      }
+    };
+    if (sourceOptions) {
+      sourceOptions.querySelectorAll('[data-source]').forEach((btn) => {
+        btn.onclick = () => {
+          const key = btn.dataset.source === 'zona' ? 'zona' : 'lift';
+          if ((settings().contentSource === 'zona' ? 'zona' : 'lift') === key) return;
+          patchSettings({ contentSource: key });
+          paintSource();
+          renderAccountChip();
+        };
+      });
+    }
+    paintSource();
 
     window.nitrate.base().then((value) => {
       if (token !== routeToken) return;
@@ -3092,7 +3269,51 @@
 
     const accStatus = document.getElementById('acc-status');
     const accCode = document.getElementById('acc-code');
-    const rerenderSettings = () => renderSettings(params, routeToken);
+    const rerenderSettings = () => renderSettings(parseHash().params, routeToken);
+
+    const zonaStatus = document.getElementById('zona-status');
+    const zonaLoginBtn = document.getElementById('zona-login');
+    if (zonaLoginBtn) zonaLoginBtn.onclick = async () => {
+      const emailEl = document.getElementById('zona-email');
+      const passEl = document.getElementById('zona-pass');
+      const email = emailEl ? emailEl.value.trim() : '';
+      const password = passEl ? passEl.value : '';
+      if (!email || !password) {
+        if (zonaStatus) zonaStatus.textContent = 'Введите e-mail и пароль Zona';
+        return;
+      }
+      if (zonaStatus) zonaStatus.textContent = 'Входим в Zona…';
+      zonaLoginBtn.disabled = true;
+      try {
+        const res = await window.nitrate.zona.login({ email, password, guid: zonaGuid() });
+        if (!res || !res.ok) throw new Error((res && res.error) || 'Не удалось войти в Zona');
+        const data = res.data || {};
+        const user = data.user || {};
+        state.zona = {
+          token: data.accessToken,
+          email: user.email || email.toLowerCase(),
+          name: user.nickname || user.username || (user.email || email).split('@')[0] || 'Zona',
+          user,
+          loggedAt: Date.now()
+        };
+        saveState();
+        renderAccountChip();
+        settingsFlash = 'Zona: вы вошли как ' + (state.zona.name || state.zona.email);
+        rerenderSettings();
+      } catch (err) {
+        if (zonaStatus) zonaStatus.textContent = err && err.message ? err.message : String(err);
+        zonaLoginBtn.disabled = false;
+      }
+    };
+    const zonaLogoutBtn = document.getElementById('zona-logout');
+    if (zonaLogoutBtn) zonaLogoutBtn.onclick = async () => {
+      zonaLogoutBtn.disabled = true;
+      state.zona = null;
+      saveState();
+      renderAccountChip();
+      settingsFlash = 'Вы вышли из аккаунта Zona.';
+      rerenderSettings();
+    };
 
     const doAuth = async (create) => {
       const emailEl = document.getElementById('acc-email');
@@ -4379,7 +4600,9 @@
         account: stored.account || null,
         accounts: stored.accounts || {},
         guest: stored.guest || emptyLibrary(),
-        official: stored.official || null
+        official: stored.official || null,
+        zona: stored.zona || null,
+        zonaGuid: stored.zonaGuid || ''
       };
       if (state.account) {
         const acc = state.accounts[state.account.email];
@@ -4418,6 +4641,32 @@
     syncBgFx();
     renderAccountChip();
     if (officialSession()) officialPullAccount().catch(() => {});
+    if (zonaSession()) {
+      window.nitrate.zona.loadUser({
+        token: state.zona.token,
+        email: state.zona.email || '',
+        guid: zonaGuid()
+      }).then((res) => {
+        if (res && res.ok && res.data) {
+          const prev = state.zona || {};
+          const user = res.data.user || prev.user || {};
+          const email = prev.email || user.email || '';
+          state.zona = {
+            ...prev,
+            token: res.data.accessToken || prev.token,
+            email,
+            name: user.nickname || user.username || prev.name || (email ? email.split('@')[0] : 'Zona'),
+            user
+          };
+          saveState();
+          renderAccountChip();
+        } else if (res && (res.status === 401 || res.status === 403)) {
+          state.zona = null;
+          saveState();
+          renderAccountChip();
+        }
+      }).catch(() => {});
+    }
     if (!location.hash) location.hash = '#/home';
     window.addEventListener('hashchange', route);
     route();

@@ -151,13 +151,85 @@ await check('настройки открываются из меню', async () 
   return `${r.hash} за ${r.waited} мс`;
 });
 
-await check('тумблер Discord Rich Presence сохраняется и модули загружены', async () => {
+await check('вкладки настроек и источники контента', async () => {
   const r = await ev(`(async () => {
     location.hash = '#/settings';
-    for (let i = 0; i < 60 && !document.querySelector('[data-toggle="discordRpc"]'); i++) {
+    for (let i = 0; i < 60 && !document.querySelector('[data-settings-tab]'); i++) {
       await new Promise(r => setTimeout(r, 50));
     }
-    const btn = document.querySelector('[data-toggle="discordRpc"]');
+    const tabs = [...document.querySelectorAll('[data-settings-tab]')].map(b => b.dataset.settingsTab);
+    const visiblePanels = () => [...document.querySelectorAll('[data-settings-panel]')].filter(p => !p.hidden).map(p => p.dataset.settingsPanel);
+    const initial = visiblePanels();
+    const source = {
+      lift: !!document.getElementById('source-lift'),
+      zona: !!document.getElementById('source-zona'),
+      email: !!document.getElementById('zona-email'),
+      pass: !!document.getElementById('zona-pass'),
+      login: !!document.getElementById('zona-login'),
+      card: !!document.getElementById('account-card')
+    };
+    const intTab = document.querySelector('[data-settings-tab="integrations"]');
+    if (!intTab) return { error: 'нет вкладки Интеграции' };
+    intTab.click();
+    await new Promise(r => setTimeout(r, 120));
+    const integrations = visiblePanels();
+    const intCard = document.getElementById('account-card');
+    const accVisible = !!(intCard && intCard.closest('.settings-panel') && !intCard.closest('.settings-panel').hidden);
+    const intHash = location.hash;
+    const liftBtn = document.getElementById('source-lift');
+    const zonaBtn = document.getElementById('source-zona');
+    zonaBtn.click();
+    await new Promise(r => setTimeout(r, 120));
+    const switchedZona = {
+      setting: window.NitrateStore.settings().contentSource,
+      provider: window.NitrateProvider ? window.NitrateProvider.source() : '',
+      active: zonaBtn.classList.contains('active') && !liftBtn.classList.contains('active'),
+      status: (document.getElementById('source-status') || {}).textContent || '',
+      chip: (document.getElementById('nav-account-sub') || {}).textContent || ''
+    };
+    liftBtn.click();
+    await new Promise(r => setTimeout(r, 120));
+    const switchedBack = {
+      setting: window.NitrateStore.settings().contentSource,
+      provider: window.NitrateProvider ? window.NitrateProvider.source() : '',
+      active: liftBtn.classList.contains('active') && !zonaBtn.classList.contains('active'),
+      status: (document.getElementById('source-status') || {}).textContent || ''
+    };
+    document.querySelector('[data-settings-tab="player"]').click();
+    await new Promise(r => setTimeout(r, 120));
+    const player = visiblePanels();
+    document.querySelector('[data-settings-tab="design"]').click();
+    await new Promise(r => setTimeout(r, 120));
+    return {
+      error: null, tabs, initial, source, integrations, accVisible, intHash, player,
+      switchedZona, switchedBack,
+      discordInPlayer: !!document.querySelector('[data-settings-panel="player"] [data-toggle="discordRpc"]')
+    };
+  })()`);
+  assert(!r.error, r.error || '');
+  assert(r.tabs.join() === 'design,player,integrations,data', 'вкладки: ' + r.tabs.join());
+  assert(r.initial.join() === 'design', 'по умолчанию открыта вкладка Дизайн');
+  assert(r.source.lift && r.source.zona && r.source.email && r.source.pass && r.source.login && r.source.card,
+    'в Интеграциях нет переключателя источника или карточек аккаунтов: ' + JSON.stringify(r.source));
+  assert(r.integrations.join() === 'integrations' && r.accVisible, 'Интеграции не открылись');
+  assert(r.intHash.includes('tab=integrations'), 'вкладка не сохранилась в hash: ' + r.intHash);
+  assert(r.switchedZona.setting === 'zona' && r.switchedZona.provider === 'zona' && r.switchedZona.active,
+    'переключатель Zona не сработал: ' + JSON.stringify(r.switchedZona));
+  assert(/Zona/.test(r.switchedZona.status) && /Zona/.test(r.switchedZona.chip),
+    'статус источника/чип аккаунта не переключились на Zona: ' + JSON.stringify(r.switchedZona));
+  assert(r.switchedBack.setting === 'lift' && r.switchedBack.provider === 'lift' && r.switchedBack.active && /Lift/.test(r.switchedBack.status),
+    'переключатель не вернулся к Lift: ' + JSON.stringify(r.switchedBack));
+  assert(r.player.join() === 'player' && r.discordInPlayer, 'вкладка Плеер не открылась');
+  return `${r.tabs.join(' / ')}; источник Lift/Zona переключается и сохраняется, аккаунты в Интеграциях`;
+});
+
+await check('тумблер Discord Rich Presence сохраняется и модули загружены', async () => {
+  const r = await ev(`(async () => {
+    location.hash = '#/settings?tab=player';
+    for (let i = 0; i < 60 && !(document.querySelector('[data-settings-panel="player"]:not([hidden]) [data-toggle="discordRpc"]')); i++) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    const btn = document.querySelector('[data-settings-panel="player"] [data-toggle="discordRpc"]');
     if (!btn) return { error: 'нет переключателя Discord Rich Presence' };
     const before = window.NitrateStore.settings().discordRpc;
     const onBefore = btn.classList.contains('on');
@@ -276,23 +348,36 @@ await check('фон синхронизирован с поверхностью',
 await check('эффект накладывается на карточки настроек', async () => {
   const rows = await ev(`(async () => {
     location.hash = '#/settings?cards=1';
-    for (let i = 0; i < 60 && !document.querySelector('.setting-card'); i++) {
+    for (let i = 0; i < 60 && !document.querySelector('[data-settings-tab]'); i++) {
       await new Promise(r => setTimeout(r, 120));
     }
-    window.NitrateStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
-    for (let i = 0; i < 40 && !document.querySelector('.setting-card .fx-surface'); i++) {
-      await new Promise(r => setTimeout(r, 100));
+    const out = [];
+    for (const tab of ['design', 'player', 'integrations', 'data']) {
+      const btn = document.querySelector('[data-settings-tab="' + tab + '"]');
+      if (!btn) continue;
+      btn.click();
+      const panel = document.querySelector('[data-settings-panel="' + tab + '"]');
+      window.NitrateStore.patchSettings({ theme:'contrast', bgEffect:'grid', bgIntensity:100 });
+      for (let i = 0; i < 40 && !(panel && panel.querySelector('.setting-card .fx-surface') &&
+          [...panel.querySelectorAll('.setting-card')].every((card) => {
+            const c = card.querySelector('.fx-surface');
+            return c && c.width > 0 && c.height > 0 && card.classList.contains('fx-on');
+          })); i++) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      await new Promise(r => setTimeout(r, 450));
+      const cards = panel ? [...panel.querySelectorAll('.setting-card')] : [];
+      cards.forEach((card) => {
+        const c = card.querySelector('.fx-surface');
+        const top = Math.round(card.getBoundingClientRect().top);
+        if (!c || !c.width || !c.height) { out.push({ tab, canvas: false, on: card.classList.contains('fx-on'), painted: 0, top }); return; }
+        const d = c.getContext('2d').getImageData(0, 0, Math.min(90, c.width), Math.min(60, c.height)).data;
+        let painted = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i] > 0) painted++;
+        out.push({ tab, canvas: true, on: card.classList.contains('fx-on'), painted, top });
+      });
     }
-    await new Promise(r => setTimeout(r, 450));
-    return [...document.querySelectorAll('.setting-card')].map((card) => {
-      const c = card.querySelector('.fx-surface');
-      const top = Math.round(card.getBoundingClientRect().top);
-      if (!c || !c.width || !c.height) return { canvas: false, on: card.classList.contains('fx-on'), painted: 0, top };
-      const d = c.getContext('2d').getImageData(0, 0, Math.min(90, c.width), Math.min(60, c.height)).data;
-      let painted = 0;
-      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) painted++;
-      return { canvas: true, on: card.classList.contains('fx-on'), painted, top };
-    });
+    return out;
   })()`);
   assert(rows.length >= 6, `карточек настроек: ${rows.length}`);
   assert(rows.every((r) => r.canvas && r.on), 'не на всех карточках есть активная поверхность');
@@ -402,8 +487,10 @@ await check('эффект не отстаёт при прокрутке', async 
 await check('селекторы открывают собственное меню', async () => {
   const r = await ev(`(async () => {
     location.hash = '#/catalog/films';
-    for (let i = 0; i < 40 && !document.querySelector('.filters .dd'); i++) {
-      await new Promise(r => setTimeout(r, 120));
+    /* Facets hit the live API on a cold cache; a slow link must not count as
+       a missing selector. */
+    for (let i = 0; i < 300 && !document.querySelector('.filters .dd'); i++) {
+      await new Promise(r => setTimeout(r, 150));
     }
     const dd = document.querySelector('.filters .dd');
     if (!dd) return { error: 'нет кастомного селектора' };
@@ -525,7 +612,7 @@ await check('в избранном крестик вместо сердца', as
 await check('новая тема применяется', async () => {
   const r = await ev(`(async () => {
     location.hash = '#/settings?theme=1';
-    for (let i = 0; i < 40 && !document.querySelector('.chip[data-theme]'); i++) {
+    for (let i = 0; i < 40 && !document.querySelector('[data-settings-panel="design"]:not([hidden]) .chip[data-theme]'); i++) {
       await new Promise(r => setTimeout(r, 120));
     }
     window.NitrateStore.patchSettings({ theme: 'rose' });
@@ -600,7 +687,9 @@ await check('пробел не активирует кнопку под фоку
 await check('вкладка «Актёры» берёт титры серии', async () => {
   const r = await ev(`(async () => {
     if (!window.NitrateCast) return { error: 'нет window.NitrateCast' };
-    const info = await (await fetch('https://api.liftw.ws/info/454')).json();
+    const infoRes = await window.nitrate.api('/info/454');
+    if (!infoRes || !infoRes.ok || !infoRes.data) return { error: 'нет данных /info/454: ' + JSON.stringify({ ok: infoRes && infoRes.ok, status: infoRes && infoRes.status }) };
+    const info = infoRes.data;
     const cast = info.people.actors.slice();
     const items = await window.NitrateCast.episodeCast({
       id: '454', title: 'Менталист', originName: 'The Mentalist', year: 2008,
@@ -685,8 +774,10 @@ await check('просмотр сразу отмечает серию, ползу
     /* A real title page, so the episode cards exist exactly as the user sees
        them behind the player. */
     location.hash = '#/title/454';
-    for (let i = 0; i < 80 && !document.querySelector('#ep-grid .ep[data-episode]'); i++) {
-      await new Promise((res) => setTimeout(res, 150));
+    /* /info/454 is a ~600 KB response from the live API and can take tens of
+       seconds on a cold connection. Wait for the rendered episode cards. */
+    for (let i = 0; i < 300 && !document.querySelector('#ep-grid .ep[data-episode]'); i++) {
+      await new Promise((res) => setTimeout(res, 200));
     }
     const cards = [...document.querySelectorAll('#ep-grid .ep[data-episode]')];
     if (!cards.length) return { error: 'нет карточек серий' };
@@ -1215,17 +1306,21 @@ await check('клавиши F и C в компактном окне', async () =
 
 await check('без входа в Lift нет поддельного профиля', async () => {
   const r = JSON.parse(await ev(`(async () => {
-    location.hash = '#/settings';
+    location.hash = '#/settings?tab=integrations';
     await new Promise((res) => setTimeout(res, 900));
+    const card = document.getElementById('account-card');
     return JSON.stringify({
       hasForm: !!document.getElementById('acc-login'),
       hasLogout: !!document.getElementById('acc-logout'),
+      hasIntegrations: !!document.querySelector('[data-settings-panel="integrations"]:not([hidden])'),
+      cardVisible: !!(card && card.closest('.settings-panel') && !card.closest('.settings-panel').hidden),
       localNote: !!document.querySelector('.account-local'),
       chip: (document.getElementById('nav-account-name') || {}).textContent,
       sub: (document.getElementById('nav-account-sub') || {}).textContent
     });
   })()`));
   assert(r.hasForm, 'формы входа нет');
+  assert(r.hasIntegrations && r.cardVisible, 'карточка аккаунта Lift не на вкладке Интеграции');
   assert(!r.hasLogout, 'показана кнопка «Выйти» без входа в Lift');
   assert(!r.localNote, 'лишняя пометка о локальных данных');
   assert(r.chip === 'Войти' && r.sub === 'вход в Lift',
@@ -1286,8 +1381,8 @@ await check('В ролях на странице фильма — те же ка
       await new Promise((res) => setTimeout(res, 600));
     }
     location.hash = '#/title/454';
-    for (let i = 0; i < 80 && !document.querySelector('.cast-row .cast-card'); i++) {
-      await new Promise((res) => setTimeout(res, 150));
+    for (let i = 0; i < 400 && !document.querySelector('.cast-row .cast-card'); i++) {
+      await new Promise((res) => setTimeout(res, 200));
     }
     const cards = [...document.querySelectorAll('.cast-row .cast-card')];
     if (!cards.length) return { error: 'нет карточек «В ролях»' };
@@ -1330,10 +1425,26 @@ await check('«Лучшее» листается по горизонтали', a
   const r = await ev(`(async () => {
     const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
     location.hash = '#/person/13679';
-    for (let i = 0; i < 120 && !document.querySelector('#person-best .card'); i++) await sleep(200);
+    /* The profile paints from /person/{id}, then resolves Wikidata credits and
+       matches up to 70 catalogue titles. On a cold, slow connection that can
+       take minutes; the check itself is about the shelf, not the wait. */
+    for (let i = 0; i < 720 && !document.querySelector('#person-best .card'); i++) await sleep(250);
     const best = document.querySelector('#person-best');
     const scroll = best && best.querySelector('.row-scroll');
-    if (!scroll) return { error: 'нет полки «Лучшее»' };
+    if (!scroll) {
+      return {
+        error: 'нет полки «Лучшее»: ' + JSON.stringify({
+          page: !!document.querySelector('.person-page'),
+          sub: (document.querySelector('#person-projects-sub') || {}).textContent || '',
+          empty: (document.querySelector('.empty-title') || {}).textContent || '',
+          skeleton: !!document.querySelector('.skeleton')
+        }),
+        page: !!document.querySelector('.person-page'),
+        sub: (document.querySelector('#person-projects-sub') || {}).textContent || '',
+        empty: (document.querySelector('.empty-title') || {}).textContent || '',
+        skeleton: !!document.querySelector('.skeleton')
+      };
+    }
     const wrap = scroll.parentElement;
     const next = wrap.querySelector('.row-nav.next');
     const cards = [...scroll.querySelectorAll('.card')];

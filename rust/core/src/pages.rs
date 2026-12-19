@@ -618,14 +618,27 @@ fn avatar_content(settings: &Value, fallback: &str) -> String {
     esc(&name.trim().chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default())
 }
 
-/// `renderSettings`: account, profile, server, appearance, sections, playback,
-/// data and the about card.
+/// `renderSettings`: tabbed settings (design, player, integrations, data).
 pub fn settings_page(input: &Value) -> String {
     let settings = input.get("s").cloned().unwrap_or_else(|| json!({}));
     let info = input.get("info").cloned().unwrap_or_else(|| json!({}));
     let flash = text(input.get("flash"));
     let official = input.get("official").filter(|value| !value.is_null()).cloned();
     let local = input.get("acc").filter(|value| !value.is_null()).cloned();
+    let zona = input.get("zona").filter(|value| !value.is_null()).cloned();
+
+    let tab_req = text(input.get("tab"));
+    let tab = match tab_req.as_str() {
+        "player" => "player",
+        "integrations" => "integrations",
+        "data" => "data",
+        _ => "design",
+    };
+
+    let source = {
+        let raw = text(settings.get("contentSource"));
+        if raw == "zona" { "zona" } else { "lift" }
+    };
 
     let official_name = official
         .as_ref()
@@ -645,38 +658,31 @@ pub fn settings_page(input: &Value) -> String {
         .map(|account| text(account.get("email")))
         .unwrap_or_default();
 
+    let zona_name = zona
+        .as_ref()
+        .map(|account| text(account.get("name")))
+        .unwrap_or_default();
+    let zona_email = zona
+        .as_ref()
+        .map(|account| text(account.get("email")))
+        .unwrap_or_default();
+    let zona_label = if zona_name.is_empty() { zona_email.clone() } else { zona_name };
+
     let has_avatar = truthy(settings.get("avatar"));
     let account = if official.is_some() {
         format!(
-            "<div class=\"account-head\"><div class=\"account-avatar{}\">{avatar}</div>\
-<div class=\"account-id\"><div class=\"setting-label\">{label}</div>\
-<div class=\"setting-value\">{email}</div></div>\
-<button class=\"btn small\" id=\"acc-logout\">Выйти</button></div>\
-<div class=\"setting-desc\" style=\"margin:14px 0 0\">Синхронизация включена: прогресс и \
-избранное совпадают с приложением Lift на телефоне. Начните смотреть на телефоне — на компьютере \
-откроется тот же момент.</div><div id=\"acc-status\" class=\"setting-value\"></div>",
-            if has_avatar { " has-img" } else { "" },
+            r#"<div class="account-head"><div class="account-avatar{avatar_class}">{avatar}</div><div class="account-id"><div class="setting-label">{label}</div><div class="setting-value">{email}</div></div><button class="btn small" id="acc-logout">Выйти</button></div><div class="setting-desc" style="margin:14px 0 0">Синхронизация включена: прогресс и избранное совпадают с приложением Lift на телефоне. Начните смотреть на телефоне — на компьютере откроется тот же момент.</div><div id="acc-status" class="setting-value"></div>"#,
+            avatar_class = if has_avatar { " has-img" } else { "" },
             avatar = avatar_content(&settings, &official_label),
             label = esc(&official_label),
             email = esc(&official_email)
         )
     } else {
         format!(
-            "<div class=\"setting-desc\">Войдите в аккаунт Lift, чтобы продолжить просмотр с \
-телефона на компьютере и наоборот. Это тот же аккаунт, что в оригинальном приложении.</div>\
-{local}<div class=\"account-form\">\
-<input id=\"acc-email\" type=\"email\" placeholder=\"E-mail Lift\" autocomplete=\"username\" \
-value=\"{email}\">\
-<input id=\"acc-pass\" type=\"password\" placeholder=\"Пароль Lift\" \
-autocomplete=\"current-password\">\
-<div class=\"account-actions\"><button class=\"btn primary\" id=\"acc-login\">Войти в Lift</button>\
-<button class=\"btn\" id=\"acc-register\">Создать аккаунт</button></div>\
-<div id=\"acc-status\" class=\"setting-value\"></div></div>",
+            r#"<div class="setting-desc">Войдите в аккаунт Lift, чтобы продолжить просмотр с телефона на компьютере и наоборот. Это тот же аккаунт, что в оригинальном приложении. Вход необязателен для источника Lift.</div>{local}<div class="account-form"><input id="acc-email" type="email" placeholder="E-mail Lift" autocomplete="username" value="{email}"><input id="acc-pass" type="password" placeholder="Пароль Lift" autocomplete="current-password"><div class="account-actions"><button class="btn primary" id="acc-login">Войти в Lift</button><button class="btn" id="acc-register">Создать аккаунт</button></div><div id="acc-status" class="setting-value"></div></div>"#,
             local = if local.is_some() {
                 format!(
-                    "<div class=\"account-local\">Локальные данные Nitrate сохранены для \
-<b>{}</b>. Вход в Lift не выполнен — после входа этот прогресс синхронизируется с \
-телефоном.</div>",
+                    r#"<div class="account-local">Локальные данные Nitrate сохранены для <b>{}</b>. Вход в Lift не выполнен — после входа этот прогресс синхронизируется с телефоном.</div>"#,
                     esc(&local_email)
                 )
             } else {
@@ -684,6 +690,19 @@ autocomplete=\"current-password\">\
             },
             email = esc(&local_email)
         )
+    };
+
+    let zona_card = if zona.is_some() {
+        let zona_avatar = avatar_content(&settings, &zona_label);
+        format!(
+            r#"<div class="setting-card fx-host" data-fx-surface id="zona-card"><div class="setting-title">Аккаунт Zona</div><div class="account-head"><div class="account-avatar{avatar_class}">{avatar}</div><div class="account-id"><div class="setting-label">{label}</div><div class="setting-value">{email}</div></div><button class="btn small" id="zona-logout">Выйти</button></div><div class="setting-desc" style="margin:14px 0 0">Вход в Zona выполнен. Аккаунт используется для источников видео Zona; данные прогресса Nitrate остаются локальными.</div><div id="zona-status" class="setting-value"></div></div>"#,
+            avatar_class = if has_avatar { " has-img" } else { "" },
+            avatar = zona_avatar,
+            label = esc(&zona_label),
+            email = esc(&zona_email)
+        )
+    } else {
+        r#"<div class="setting-card fx-host" data-fx-surface id="zona-card"><div class="setting-title">Аккаунт Zona</div><div class="setting-desc">Вход в Zona обязателен для источника Zona и просмотра его видео. Используйте e-mail и пароль аккаунта Zona — авторизация проходит через официальный сервер zonasearch.com без обхода проверок.</div><div class="account-form"><input id="zona-email" type="email" placeholder="E-mail Zona" autocomplete="username"><input id="zona-pass" type="password" placeholder="Пароль Zona" autocomplete="current-password"><div class="account-actions"><button class="btn primary" id="zona-login">Войти в Zona</button></div><div id="zona-status" class="setting-value"></div></div></div>"#.to_string()
     };
 
     let profile_avatar = avatar_content(
@@ -713,20 +732,14 @@ autocomplete=\"current-password\">\
     for (key, label, dot) in THEMES.iter() {
         let active = theme_color.is_empty() && theme == *key;
         theme_chips.push_str(&format!(
-            "<button class=\"chip theme-chip {}\" data-theme=\"{key}\">\
-<i class=\"theme-dot\" style=\"background:{dot}\"></i>{label}</button>",
-            if active { "active" } else { "" }
+            r#"<button class="chip theme-chip {class}" data-theme="{key}"><i class="theme-dot" style="background:{dot}"></i>{label}</button>"#,
+            class = if active { "active" } else { "" }
         ));
     }
     theme_chips.push_str(&format!(
-        "<button class=\"chip theme-chip {}\" data-theme-custom>\
-<i class=\"theme-dot\" style=\"background:{}\"></i>Свой цвет</button>",
-        if theme_color.is_empty() { "" } else { "active" },
-        esc(&if theme_color.is_empty() {
-            "#39404c".to_string()
-        } else {
-            theme_color.clone()
-        })
+        r#"<button class="chip theme-chip {class}" data-theme-custom><i class="theme-dot" style="background:{dot}"></i>Свой цвет</button>"#,
+        class = if theme_color.is_empty() { "" } else { "active" },
+        dot = esc(&if theme_color.is_empty() { "#39404c".to_string() } else { theme_color.clone() })
     ));
 
     let effect = {
@@ -736,8 +749,8 @@ autocomplete=\"current-password\">\
     let mut effect_chips = String::new();
     for (key, label) in BG_EFFECTS.iter() {
         effect_chips.push_str(&format!(
-            "<button class=\"chip {}\" data-bgeffect=\"{key}\">{label}</button>",
-            if effect == *key { "active" } else { "" }
+            r#"<button class="chip {class}" data-bgeffect="{key}">{label}</button>"#,
+            class = if effect == *key { "active" } else { "" }
         ));
     }
 
@@ -751,164 +764,148 @@ autocomplete=\"current-password\">\
     let profile_name = text(settings.get("profileName"));
 
     let dash_switch = if truthy(settings.get("preferDash")) { "switch on" } else { "switch" };
-    let auto_switch = if matches!(settings.get("autoNext"), Some(Value::Bool(false))) {
-        "switch"
-    } else {
-        "switch on"
-    };
-    let discord_switch = if matches!(settings.get("discordRpc"), Some(Value::Bool(false))) {
-        "switch"
-    } else {
-        "switch on"
-    };
+    let auto_switch = if matches!(settings.get("autoNext"), Some(Value::Bool(false))) { "switch" } else { "switch on" };
+    let discord_switch = if matches!(settings.get("discordRpc"), Some(Value::Bool(false))) { "switch" } else { "switch on" };
     let remove_avatar = if has_avatar { "" } else { "hidden" };
 
-    format!(
-        "<div class=\"page\"><div class=\"page-head\"><div><h1 class=\"page-title\">Настройки</h1>\
-<div class=\"page-sub\">Аккаунт, воспроизведение и подключение</div></div></div>{flash}\
-<div class=\"settings\">\
-<div class=\"setting-card fx-host\" data-fx-surface id=\"account-card\">\
-<div class=\"setting-title\">Аккаунт Lift</div>{account}\
-<div class=\"setting-row\" style=\"display:block;margin-top:16px\">\
-<div class=\"setting-label\" style=\"margin-bottom:8px\">Код синхронизации Nitrate</div>\
-<textarea id=\"acc-code\" class=\"account-code\" spellcheck=\"false\" \
-placeholder=\"Создайте код здесь или вставьте код с другого компьютера\"></textarea>\
-<div class=\"account-actions\">{code_buttons}\
-<button class=\"btn small\" id=\"acc-import\">Применить код</button></div>\
-<div id=\"acc-import-status\" class=\"setting-value\"></div></div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface id=\"profile-card\">\
-<div class=\"setting-title\">Профиль в клиенте</div>\
-<div class=\"setting-desc\">Имя и аватар видны только в Nitrate. Они не меняют аккаунт Lift и не \
-влияют на синхронизацию.</div><div class=\"profile-edit\">\
-<div class=\"profile-avatar{avatar_class}\" id=\"profile-avatar\">{profile_avatar}</div>\
-<div class=\"profile-fields\"><input id=\"profile-name\" type=\"text\" maxlength=\"32\" \
-placeholder=\"Имя в клиенте\" value=\"{profile_name}\"><div class=\"account-actions\">\
-<button class=\"btn small primary\" id=\"profile-save\">Сохранить имя</button>\
-<label class=\"btn small\" for=\"profile-file\">Загрузить аватар</label>\
-<input id=\"profile-file\" type=\"file\" accept=\"image/png,image/jpeg,image/webp\" hidden>\
-<button class=\"btn small ghost\" id=\"profile-reset\" {remove_avatar}>Убрать аватар</button>\
-</div></div></div><div id=\"profile-status\" class=\"setting-value\"></div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface><div class=\"setting-title\">Сервер</div>\
-<div class=\"setting-desc\">Адрес API. Оставьте пустым для автоматического выбора. Активный \
-сервер: <b id=\"set-base-active\">определяется…</b></div><div style=\"display:flex;gap:10px\">\
-<input id=\"set-base\" type=\"text\" placeholder=\"https://api.example.com\" value=\"{base}\" \
-style=\"flex:1\"><button class=\"btn\" id=\"set-base-save\">Сохранить</button>\
-<button class=\"btn ghost\" id=\"set-base-test\">Проверить</button></div>\
-<div id=\"base-status\" class=\"setting-value\"></div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface>\
-<div class=\"setting-title\">Оформление</div>\
-<div class=\"setting-desc\">Темы интерфейса и единый живой фон: анимация на заднем плане \
-продолжается внутри героя и панели плеера, а не повторяется отдельно на каждом блоке.</div>\
-<div class=\"setting-row\" style=\"display:block\">\
-<div class=\"setting-label\" style=\"margin-bottom:8px\">Тема интерфейса</div>\
-<div class=\"chips\" id=\"theme-chips\">{theme_chips}</div>\
-<div class=\"theme-picker\" id=\"theme-picker\" hidden><div class=\"theme-picker-head\">\
-<span class=\"theme-picker-preview\" id=\"theme-preview\"></span><div>\
-<div class=\"setting-label\">Своя тема</div>\
-<div class=\"theme-picker-hex\" id=\"theme-hex\">{theme_hex}</div></div></div>\
-<div class=\"panel-slider\"><label for=\"theme-hue\">Оттенок</label>\
-<output id=\"theme-hue-val\">210°</output>\
-<input id=\"theme-hue\" type=\"range\" min=\"0\" max=\"360\" step=\"1\" value=\"210\"></div>\
-<div class=\"panel-slider\"><label for=\"theme-sat\">Насыщенность</label>\
-<output id=\"theme-sat-val\">28%</output>\
-<input id=\"theme-sat\" type=\"range\" min=\"0\" max=\"100\" step=\"1\" value=\"28\"></div>\
-<div class=\"panel-slider\"><label for=\"theme-depth\">Глубина</label>\
-<output id=\"theme-depth-val\">100%</output>\
-<input id=\"theme-depth\" type=\"range\" min=\"60\" max=\"160\" step=\"5\" value=\"100\"></div>\
-<div class=\"theme-picker-foot\"><span>Цвет применяется ко всему интерфейсу</span>\
-<button class=\"btn small\" data-theme-reset>Сбросить</button></div></div></div>\
-<div class=\"setting-row\" style=\"display:block\">\
-<div class=\"setting-label\" style=\"margin-bottom:8px\">Анимированный фон</div>\
-<div class=\"chips\" id=\"bgeffect-chips\">{effect_chips}</div></div>\
-<div class=\"setting-row\" style=\"display:block\">\
-<div class=\"setting-label\" style=\"margin-bottom:6px\">Яркость фона</div>\
-<input id=\"set-bgintensity\" type=\"range\" min=\"0\" max=\"100\" step=\"5\" value=\"{intensity}\" \
-style=\"width:100%\"></div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface><div class=\"setting-title\">Разделы меню</div>\
-<div class=\"setting-desc\">Оставьте только то, чем пользуетесь, и расставьте разделы в удобном \
-порядке. Каталог внутри страницы по-прежнему содержит все категории.</div>\
-<div class=\"nav-config\" id=\"nav-config\">{nav_rows}</div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface>\
-<div class=\"setting-title\">Воспроизведение</div>\
-<div class=\"setting-desc\">Плеер использует HLS (hls.js). DASH можно включить как резервный \
-вариант для VP9/AV1.</div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Предпочитать DASH (VP9)</div>\
-<div class=\"setting-value\">Если HLS работает плохо</div></div>\
-<button class=\"{dash}\" data-toggle=\"preferDash\"></button></div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Автопереход к следующей серии</div>\
-<div class=\"setting-value\">Включать следующую серию после окончания</div></div>\
-<button class=\"{auto}\" data-toggle=\"autoNext\"></button></div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Discord Rich Presence</div>\
-<div class=\"setting-value\">Показывать в профиле Discord, что вы смотрите</div></div>\
-<button class=\"{discord}\" data-toggle=\"discordRpc\"></button></div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Качество по умолчанию</div></div>\
-{quality}</div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Шаг перемотки</div></div>\
-{seek}</div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface><div class=\"setting-title\">Данные</div>\
-<div class=\"setting-desc\">{data}</div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Очистить историю</div></div>\
-<button class=\"btn small\" data-clear=\"history\">Очистить</button></div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Очистить избранное</div></div>\
-<button class=\"btn small\" data-clear=\"favorites\">Очистить</button></div>\
-<div class=\"setting-row\"><div><div class=\"setting-label\">Очистить прогресс просмотра</div></div>\
-<button class=\"btn small\" data-clear=\"progress\">Очистить</button></div></div>\
-<div class=\"setting-card fx-host\" data-fx-surface><div class=\"setting-title\">О приложении</div>\
-<div class=\"setting-desc\">Nitrate для Windows · версия {version} · Electron {electron}</div>\
-<div class=\"setting-desc\">Клиент использует открытый каталог сервиса. Все названия, постеры и \
-видео принадлежат их правообладателям.</div></div></div></div>",
-        flash = if flash.is_empty() {
-            String::new()
+    let theme_hex = esc(&if theme_color.is_empty() { "#39404c".to_string() } else { theme_color.clone() });
+    let code_buttons = if local.is_some() {
+        r#"<button class="btn small" id="acc-export">Создать код</button><button class="btn small" id="acc-copy">Копировать</button>"#
+    } else {
+        ""
+    };
+    let quality = dd_select(&json!({
+        "id": "set-quality",
+        "value": settings.get("quality").cloned().unwrap_or(Value::Null),
+        "options": [["auto", "Авто"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"]]
+    }));
+    let seek = {
+        let value = settings.get("seekStep").cloned().unwrap_or(Value::Null);
+        dd_select(&json!({
+            "id": "set-seek",
+            "value": value,
+            "options": [[5, "5 секунд"], [10, "10 секунд"], [15, "15 секунд"], [30, "30 секунд"]]
+        }))
+    };
+    let data_desc = if local.is_some() {
+        format!("Данные ниже относятся к аккаунту {}.", esc(&local_email))
+    } else {
+        String::from("Прогресс, избранное и история хранятся локально на этом компьютере.")
+    };
+    let nav_rows_html = nav_rows(&settings);
+    let version = esc(&text(info.get("version")));
+    let electron = esc(&text(info.get("electron")));
+
+    let source_lift_class = if source == "lift" { "source-option active" } else { "source-option" };
+    let source_zona_class = if source == "zona" { "source-option active" } else { "source-option" };
+    let source_status = if source == "zona" {
+        if zona.is_some() {
+            String::from("Активный источник: Zona")
         } else {
-            format!(
-                "<div class=\"settings-flash\">{}{}</div>",
-                icon("check", "sm"),
-                esc(&flash)
-            )
-        },
-        code_buttons = if local.is_some() {
-            "<button class=\"btn small\" id=\"acc-export\">Создать код</button>\
-<button class=\"btn small\" id=\"acc-copy\">Копировать</button>"
-        } else {
-            ""
-        },
+            String::from("Источник Zona выбран, но вход в аккаунт Zona не выполнен")
+        }
+    } else {
+        String::from("Активный источник: Lift")
+    };
+
+    let source_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="source-card"><div class="setting-title">Источник контента</div><div class="setting-desc">Откуда Nitrate берёт каталог, поиск и видео. Lift работает по умолчанию и не требует входа; Zona доступна после входа в аккаунт Zona.</div><div class="source-options" id="source-options" role="radiogroup" aria-label="Источник контента"><button class="{lift_class}" type="button" role="radio" aria-checked="{lift_checked}" data-source="lift" id="source-lift"><span class="source-option-name">Lift</span><span class="source-option-sub">Каталог Lift · вход необязателен</span></button><button class="{zona_class}" type="button" role="radio" aria-checked="{zona_checked}" data-source="zona" id="source-zona"><span class="source-option-name">Zona</span><span class="source-option-sub">Нужен аккаунт Zona</span></button></div><div id="source-status" class="setting-value">{status}</div></div>"#,
+        lift_class = source_lift_class,
+        lift_checked = if source == "lift" { "true" } else { "false" },
+        zona_class = source_zona_class,
+        zona_checked = if source == "zona" { "true" } else { "false" },
+        status = esc(&source_status)
+    );
+
+    let account_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="account-card"><div class="setting-title">Аккаунт Lift</div>{account}<div class="setting-row" style="display:block;margin-top:16px"><div class="setting-label" style="margin-bottom:8px">Код синхронизации Nitrate</div><textarea id="acc-code" class="account-code" spellcheck="false" placeholder="Создайте код здесь или вставьте код с другого компьютера"></textarea><div class="account-actions">{code_buttons}<button class="btn small" id="acc-import">Применить код</button></div><div id="acc-import-status" class="setting-value"></div></div></div>"#,
+        account = account,
+        code_buttons = code_buttons
+    );
+
+    let server_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="server-card"><div class="setting-title">Сервер</div><div class="setting-desc">Адрес API Lift. Оставьте пустым для автоматического выбора. Активный сервер: <b id="set-base-active">определяется…</b></div><div style="display:flex;gap:10px"><input id="set-base" type="text" placeholder="https://api.example.com" value="{base}" style="flex:1"><button class="btn" id="set-base-save">Сохранить</button><button class="btn ghost" id="set-base-test">Проверить</button></div><div id="base-status" class="setting-value"></div></div>"#,
+        base = esc(&base)
+    );
+
+    let profile_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="profile-card"><div class="setting-title">Профиль в клиенте</div><div class="setting-desc">Имя и аватар видны только в Nitrate. Они не меняют аккаунт Lift и не влияют на синхронизацию.</div><div class="profile-edit"><div class="profile-avatar{avatar_class}" id="profile-avatar">{profile_avatar}</div><div class="profile-fields"><input id="profile-name" type="text" maxlength="32" placeholder="Имя в клиенте" value="{profile_name}"><div class="account-actions"><button class="btn small primary" id="profile-save">Сохранить имя</button><label class="btn small" for="profile-file">Загрузить аватар</label><input id="profile-file" type="file" accept="image/png,image/jpeg,image/webp" hidden><button class="btn small ghost" id="profile-reset" {remove_avatar}>Убрать аватар</button></div></div></div><div id="profile-status" class="setting-value"></div></div>"#,
         avatar_class = if has_avatar { " has-img" } else { "" },
         profile_avatar = profile_avatar,
         profile_name = esc(&profile_name),
-        remove_avatar = remove_avatar,
-        base = esc(&base),
+        remove_avatar = remove_avatar
+    );
+
+    let appearance_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="appearance-card"><div class="setting-title">Оформление</div><div class="setting-desc">Темы интерфейса и единый живой фон: анимация на заднем плане продолжается внутри героя и панели плеера, а не повторяется отдельно на каждом блоке.</div><div class="setting-row" style="display:block"><div class="setting-label" style="margin-bottom:8px">Тема интерфейса</div><div class="chips" id="theme-chips">{theme_chips}</div><div class="theme-picker" id="theme-picker" hidden><div class="theme-picker-head"><span class="theme-picker-preview" id="theme-preview"></span><div><div class="setting-label">Своя тема</div><div class="theme-picker-hex" id="theme-hex">{theme_hex}</div></div></div><div class="panel-slider"><label for="theme-hue">Оттенок</label><output id="theme-hue-val">210°</output><input id="theme-hue" type="range" min="0" max="360" step="1" value="210"></div><div class="panel-slider"><label for="theme-sat">Насыщенность</label><output id="theme-sat-val">28%</output><input id="theme-sat" type="range" min="0" max="100" step="1" value="28"></div><div class="panel-slider"><label for="theme-depth">Глубина</label><output id="theme-depth-val">100%</output><input id="theme-depth" type="range" min="60" max="160" step="5" value="100"></div><div class="theme-picker-foot"><span>Цвет применяется ко всему интерфейсу</span><button class="btn small" data-theme-reset>Сбросить</button></div></div></div><div class="setting-row" style="display:block"><div class="setting-label" style="margin-bottom:8px">Анимированный фон</div><div class="chips" id="bgeffect-chips">{effect_chips}</div></div><div class="setting-row" style="display:block"><div class="setting-label" style="margin-bottom:6px">Яркость фона</div><input id="set-bgintensity" type="range" min="0" max="100" step="5" value="{intensity}" style="width:100%"></div></div>"#,
         theme_chips = theme_chips,
-        theme_hex = esc(&if theme_color.is_empty() {
-            "#39404c".to_string()
-        } else {
-            theme_color.clone()
-        }),
+        theme_hex = theme_hex,
         effect_chips = effect_chips,
-        intensity = attr(intensity),
-        nav_rows = nav_rows(&settings),
+        intensity = attr(intensity)
+    );
+
+    let nav_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="nav-card"><div class="setting-title">Разделы меню</div><div class="setting-desc">Оставьте только то, чем пользуетесь, и расставьте разделы в удобном порядке. Каталог внутри страницы по-прежнему содержит все категории.</div><div class="nav-config" id="nav-config">{nav_rows}</div></div>"#,
+        nav_rows = nav_rows_html
+    );
+
+    let playback_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="playback-card"><div class="setting-title">Воспроизведение</div><div class="setting-desc">Плеер использует HLS (hls.js). DASH можно включить как резервный вариант для VP9/AV1.</div><div class="setting-row"><div><div class="setting-label">Предпочитать DASH (VP9)</div><div class="setting-value">Если HLS работает плохо</div></div><button class="{dash}" data-toggle="preferDash"></button></div><div class="setting-row"><div><div class="setting-label">Автопереход к следующей серии</div><div class="setting-value">Включать следующую серию после окончания</div></div><button class="{auto}" data-toggle="autoNext"></button></div><div class="setting-row"><div><div class="setting-label">Discord Rich Presence</div><div class="setting-value">Показывать в профиле Discord, что вы смотрите</div></div><button class="{discord}" data-toggle="discordRpc"></button></div><div class="setting-row"><div><div class="setting-label">Качество по умолчанию</div></div>{quality}</div><div class="setting-row"><div><div class="setting-label">Шаг перемотки</div></div>{seek}</div></div>"#,
         dash = dash_switch,
         auto = auto_switch,
         discord = discord_switch,
-        quality = dd_select(&json!({
-            "id": "set-quality",
-            "value": settings.get("quality").cloned().unwrap_or(Value::Null),
-            "options": [["auto", "Авто"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"]]
-        })),
-        seek = {
-            let value = settings.get("seekStep").cloned().unwrap_or(Value::Null);
-            dd_select(&json!({
-                "id": "set-seek",
-                "value": value,
-                "options": [[5, "5 секунд"], [10, "10 секунд"], [15, "15 секунд"], [30, "30 секунд"]]
-            }))
-        },
-        data = if local.is_some() {
-            format!("Данные ниже относятся к аккаунту {}.", esc(&local_email))
-        } else {
-            String::from("Прогресс, избранное и история хранятся локально на этом компьютере.")
-        },
-        version = esc(&text(info.get("version"))),
-        electron = esc(&text(info.get("electron")))
+        quality = quality,
+        seek = seek
+    );
+
+    let data_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="data-card"><div class="setting-title">Данные</div><div class="setting-desc">{data_desc}</div><div class="setting-row"><div><div class="setting-label">Очистить историю</div></div><button class="btn small" data-clear="history">Очистить</button></div><div class="setting-row"><div><div class="setting-label">Очистить избранное</div></div><button class="btn small" data-clear="favorites">Очистить</button></div><div class="setting-row"><div><div class="setting-label">Очистить прогресс просмотра</div></div><button class="btn small" data-clear="progress">Очистить</button></div></div>"#,
+        data_desc = data_desc
+    );
+
+    let about_card = format!(
+        r#"<div class="setting-card fx-host" data-fx-surface id="about-card"><div class="setting-title">О приложении</div><div class="setting-desc">Nitrate для Windows · версия {version} · Electron {electron}</div><div class="setting-desc">Клиент использует открытый каталог сервиса. Все названия, постеры и видео принадлежат их правообладателям.</div></div>"#,
+        version = version,
+        electron = electron
+    );
+
+    let mut tab_buttons = String::new();
+    for (key, label) in [("design", "Дизайн"), ("player", "Плеер"), ("integrations", "Интеграции"), ("data", "Данные")] {
+        let active = tab == key;
+        tab_buttons.push_str(&format!(
+            r#"<button class="chip settings-tab{active}" type="button" role="tab" aria-selected="{selected}" data-settings-tab="{key}">{label}</button>"#,
+            active = if active { " active" } else { "" },
+            selected = if active { "true" } else { "false" }
+        ));
+    }
+
+    let panel = |key: &str, body: String| format!(
+        r#"<div class="settings-panel" data-settings-panel="{key}" role="tabpanel"{hidden}>{body}</div>"#,
+        hidden = if tab == key { "" } else { " hidden" }
+    );
+    let design_panel = panel("design", format!("{profile_card}{appearance_card}{nav_card}"));
+    let player_panel = panel("player", playback_card);
+    let integrations_panel = panel("integrations", format!("{source_card}{account_card}{zona_card}{server_card}"));
+    let data_panel = panel("data", format!("{data_card}{about_card}"));
+
+    let flash_html = if flash.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="settings-flash">{}{}</div>"#,
+            icon("check", "sm"),
+            esc(&flash)
+        )
+    };
+
+    format!(
+        r#"<div class="page"><div class="page-head"><div><h1 class="page-title">Настройки</h1><div class="page-sub">Оформление, плеер, аккаунты и источник контента</div></div></div>{flash_html}<div class="settings"><div class="settings-tabs" id="settings-tabs" role="tablist" aria-label="Разделы настроек">{tab_buttons}</div>{design_panel}{player_panel}{integrations_panel}{data_panel}</div></div>"#,
+        flash_html = flash_html,
+        tab_buttons = tab_buttons,
+        design_panel = design_panel,
+        player_panel = player_panel,
+        integrations_panel = integrations_panel,
+        data_panel = data_panel
     )
 }
 
@@ -1110,5 +1107,36 @@ mod tests {
         let defaults = nav_rows(&json!({}));
         assert!(defaults.contains("data-nav-toggle=\"cartoons\"  aria-label=\"Показывать Мультфильмы\""));
         assert!(defaults.contains("data-nav-toggle=\"films\"  aria-label=\"Показывать Фильмы\""));
+    }
+
+    #[test]
+    fn settings_tabs_split_panels_and_keep_integration_accounts() {
+        let design = settings_page(&json!({
+            "s": { "contentSource": "lift" },
+            "info": {},
+            "tab": "design"
+        }));
+        assert!(design.contains("class=\"settings-tabs\""));
+        assert!(design.contains("data-settings-tab=\"design\""));
+        assert!(design.contains("data-settings-panel=\"design\" role=\"tabpanel\">"));
+        assert!(design.contains("data-settings-panel=\"integrations\" role=\"tabpanel\" hidden>"));
+        assert!(design.contains("id=\"source-lift\""));
+        assert!(design.contains("id=\"source-zona\""));
+        assert!(design.contains("id=\"zona-email\""));
+        assert!(design.contains("id=\"zona-login\""));
+        assert!(design.contains("id=\"account-card\""));
+        assert!(design.contains("id=\"source-status\" class=\"setting-value\">Активный источник: Lift"));
+
+        let zona = settings_page(&json!({
+            "s": { "contentSource": "zona" },
+            "info": {},
+            "tab": "integrations",
+            "zona": { "name": "Вася", "email": "z@example.com" }
+        }));
+        assert!(zona.contains("data-settings-panel=\"integrations\" role=\"tabpanel\">"));
+        assert!(zona.contains("data-settings-panel=\"design\" role=\"tabpanel\" hidden>"));
+        assert!(zona.contains("id=\"zona-logout\""));
+        assert!(!zona.contains("id=\"zona-login\""));
+        assert!(zona.contains("Активный источник: Zona"));
     }
 }

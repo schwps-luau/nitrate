@@ -60,5 +60,18 @@ contextBridge.exposeInMainWorld('nitrate', {
   discord: {
     setActivity: (presence) => ipcRenderer.invoke('discord:setActivity', presence),
     clear: () => ipcRenderer.invoke('discord:clear')
+  },
+  zona: {
+    login: (input = {}) => ipcRenderer.invoke('zona:login', input),
+    loadUser: (input = {}) => ipcRenderer.invoke('zona:loadUser', input),
+    home: (input = {}) => ipcRenderer.invoke('zona:home', input),
+    catalog: (input = {}) => ipcRenderer.invoke('zona:catalog', input),
+    search: (input = {}) => ipcRenderer.invoke('zona:search', input),
+    title: (input = {}) => ipcRenderer.invoke('zona:title', input),
+    playlist: (input = {}) => ipcRenderer.invoke('zona:playlist', input),
+    collection: (input = {}) => ipcRenderer.invoke('zona:collection', input),
+    videoSources: (input = {}) => ipcRenderer.invoke('zona:videoSources', input),
+    streams: (input = {}) => ipcRenderer.invoke('zona:streams', input),
+    resolveStream: (input = {}) => ipcRenderer.invoke('zona:resolveStream', input)
   }
 });
